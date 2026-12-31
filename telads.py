@@ -1,4 +1,4 @@
-import asyncio, hashlib, hmac, html, json, os, re, sqlite3, time
+import asyncio, hashlib, hmac, html, json, math, os, re, sqlite3, time
 from urllib.parse import parse_qsl
 import httpx, uvicorn
 from aiogram import Bot, Dispatcher
@@ -8,7 +8,8 @@ from cryptography.fernet import Fernet
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, Response
-from pydantic import BaseModel
+from typing import Literal
+from pydantic import BaseModel, Field
 
 load_dotenv()
 ADMIN = int(os.environ["ADMIN_ID"])
@@ -16,6 +17,7 @@ URL = f"https://{os.environ['DOMAIN']}"
 box = Fernet(os.environ["SECRET"].encode())
 db = sqlite3.connect("data.db", check_same_thread=False)
 db.execute("create table if not exists users(id integer primary key, name text, balance real default 0)")
+db.execute("create table if not exists requests(id integer primary key, user_id integer, amount real, method text, ref text, status text default 'pending', at integer)")
 db.execute("create table if not exists admins(id integer primary key)")
 db.execute("create table if not exists ledger(at integer, by_id integer, user_id integer, amount real)")
 db.execute("create table if not exists settings(k text primary key, v blob)")
@@ -65,6 +67,56 @@ def index():
 def js():
     return Response(APP_JS, media_type="text/javascript")
 
+def num(key):
+    try:
+        return float(get_token(key) or 0)
+    except ValueError:
+        return 0
+
+BOT = None
+
+class Pay(BaseModel):
+    amount: float = Field(gt=0, le=1_000_000, allow_inf_nan=False)
+    method: Literal["card", "wallet"]
+    ref: str = Field(min_length=4, max_length=120)
+
+@api.post("/api/pay")
+async def pay(r: Pay, u=Depends(user)):
+    if not get_token(r.method):
+        raise HTTPException(400, "این روش پرداخت فعال نیست")
+    if r.amount < num("minpay"):
+        raise HTTPException(400, f"حداقل شارژ {num('minpay'):g} اعتباره")
+    if db.execute("select count(*) from requests where user_id=? and status='pending'", (u["id"],)).fetchone()[0] >= 3:
+        raise HTTPException(400, "۳ درخواست در انتظار داری؛ صبر کن بررسی بشن")
+    me(u)
+    rid = db.execute("insert into requests(user_id,amount,method,ref,at) values(?,?,?,?,?)",
+                     (u["id"], r.amount, r.method, r.ref, int(time.time()))).lastrowid
+    db.commit()
+    for a in {ADMIN, *(x[0] for x in db.execute("select id from admins"))}:
+        try:
+            await BOT.send_message(a, request_text(rid), reply_markup=request_buttons(rid))
+        except Exception:
+            pass  # admin has not started the bot
+    return {"ok": True}
+
+def request_text(rid):
+    uid, amount, method, ref = db.execute("select user_id,amount,method,ref from requests where id=?", (rid,)).fetchone()
+    way = "کارت" if method == "card" else "کیف پول"
+    return f"🧾 درخواست شارژ #{rid}\nکاربر: {uid}\nمقدار: {amount:g} اعتبار\nروش: {way}\nپیگیری: {ref}\n\nقبل از تأیید، واریز رو توی حسابت چک کن."
+
+def request_buttons(rid):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ تأیید", callback_data=f"pay:ok:{rid}", style="success"),
+        InlineKeyboardButton(text="❌ رد", callback_data=f"pay:no:{rid}", style="danger")]])
+
+async def decide(c, verdict, rid):
+    result = settle(rid, verdict == "ok", c.from_user.id)
+    if not result:
+        return await c.answer("قبلاً بررسی شده.", show_alert=True)
+    await c.answer(result[2])
+    await c.message.edit_text(f"{request_text(rid)}\n\n{result[2]}")
+    await tell(rid, *result)
+
 @api.get("/api/me")
 def me(u=Depends(user)):
     name = u.get("first_name", "")
@@ -72,7 +124,9 @@ def me(u=Depends(user)):
     db.commit()
     balance = db.execute("select balance from users where id=?", (u["id"],)).fetchone()[0]
     return {"id": u["id"], "name": name, "balance": balance, "admin": is_admin(u["id"]), "super": u["id"] == ADMIN,
-            "support": get_token("support"), "card": get_token("card")}
+            "support": get_token("support"), "card": get_token("card"),
+            "holder": get_token("holder"), "wallet": get_token("wallet"),
+            "minpay": num("minpay"), "rate": num("rate")}
 
 @api.get("/api/tokens")
 def tokens(_=Depends(boss)):
@@ -85,47 +139,106 @@ class Token(BaseModel):
 @api.post("/api/tokens")
 async def save(t: Token, _=Depends(boss)):
     value = t.value.strip()
-    if t.kind not in ("bot", "ads") or not value or any(c in value for c in " /?#\n"):
+    if t.kind not in ("bot", "ads") or not value or any(c.isspace() for c in value) or not value.isascii() or (t.kind == "bot" and any(c in value for c in "/?#")):
         raise HTTPException(400, "مقدار نامعتبر")
-    async with httpx.AsyncClient(timeout=15) as c:
+    async with httpx.AsyncClient(timeout=15, transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0")) as c:  # IPv4 only
         try:
             if t.kind == "bot":
                 r = await c.get(f"https://api.telegram.org/bot{value}/getMe")
             else:
                 r = await c.post("https://promoteapi.telegram.org/getCurrentAccount",
-                                 headers={"Authorization": f"Bearer {value}"})
-            ok = r.status_code == 200 and r.json().get("ok")
-        except (httpx.HTTPError, ValueError):
-            ok = False
+                                 headers={"Authorization": f"Bearer {value}"}, json={})
+            data = r.json()
+            ok = r.status_code == 200 and data.get("ok")
+            reason = str(data.get("error") or data.get("description") or f"HTTP {r.status_code}")[:200]
+        except (httpx.HTTPError, ValueError) as e:
+            ok, reason = False, "پاسخ نامعتبر یا قطعی اتصال: " + type(e).__name__
     if not ok:
-        raise HTTPException(400, "تست توکن رد شد؛ ذخیره نشد")
+        raise HTTPException(400, f"تست توکن رد شد: {reason}")
     set_token(t.kind, value)
     if t.kind == "bot":
         asyncio.get_running_loop().call_later(1, os._exit, 0)  # systemd restarts it
     return {"ok": True}
 
+KEYS = ("support", "card", "holder", "wallet", "minpay", "rate", "welcome")
+
 @api.get("/api/admin")
 def panel(_=Depends(admin)):
+    rows = lambda q: db.execute(q).fetchall()
     count, total = db.execute("select count(*), coalesce(sum(balance),0) from users").fetchone()
     return {"count": count, "total": total,
-            "users": db.execute("select id,name,balance from users order by rowid desc limit 50").fetchall(),
-            "admins": [r[0] for r in db.execute("select id from admins")],
-            "settings": {k: get_token(k) for k in ("support", "card", "welcome", "ch_fa", "ch_en", "community")}}
+            "users": rows("select id,name,balance from users order by rowid desc limit 50"),
+            "requests": rows("select id,user_id,amount,method,ref from requests where status='pending' order by id limit 30"),
+            "channels": rows("select id,title,username from channels order by id"),
+            "admins": [r[0] for r in rows("select id from admins")],
+            "settings": {k: get_token(k) for k in KEYS}}
 
-class Settings(BaseModel):
-    support: str = ""
-    card: str = ""
-    welcome: str = ""
-    ch_fa: str = ""
-    ch_en: str = ""
-    community: str = ""
+class Setting(BaseModel):
+    key: str
+    value: str
 
-@api.post("/api/admin/settings")
-def settings(s: Settings, _=Depends(admin)):
-    set_token("support", s.support.strip().lstrip("@")[:32])
-    set_token("card", s.card.strip()[:100])
-    set_token("welcome", s.welcome.strip()[:1000])
+@api.post("/api/admin/set")
+def set_value(s: Setting, _=Depends(admin)):
+    value = s.value.strip()[:1000]
+    if s.key not in KEYS:
+        raise HTTPException(400, "تنظیم ناشناخته")
+    try:
+        if s.key == "support" and value:
+            value = clean_username(value)
+        if s.key in ("minpay", "rate") and value:
+            value = f"{abs(float(value)):.12g}"
+    except ValueError:
+        raise HTTPException(400, "مقدار درست نیست")
+    set_token(s.key, value)
     return {"ok": True}
+
+class Channel(BaseModel):
+    title: str = ""
+    username: str = ""
+    delete: int = 0
+
+@api.post("/api/admin/channel")
+def channel(c: Channel, _=Depends(admin)):
+    if c.delete:
+        db.execute("delete from channels where id=?", (c.delete,))
+    else:
+        try:
+            name = clean_username(c.username.strip())
+        except ValueError:
+            raise HTTPException(400, "یوزرنیم درست نیست")
+        if not c.title.strip():
+            raise HTTPException(400, "اسم دکمه رو بنویس")
+        db.execute("insert into channels(title,username) values(?,?)", (c.title.strip()[:40], name))
+    db.commit()
+    return {"ok": True}
+
+class Decision(BaseModel):
+    id: int
+    ok: bool
+
+@api.post("/api/admin/decide")
+async def decide_api(d: Decision, a=Depends(admin)):
+    result = settle(d.id, d.ok, a["id"])
+    if not result:
+        raise HTTPException(400, "قبلاً بررسی شده")
+    await tell(d.id, *result)
+    return {"ok": True}
+
+def settle(rid, ok, by):
+    if not db.execute("update requests set status=? where id=? and status='pending'", ("ok" if ok else "no", rid)).rowcount:
+        return None
+    uid, amount = db.execute("select user_id,amount from requests where id=?", (rid,)).fetchone()
+    if ok:
+        db.execute("update users set balance=balance+? where id=?", (amount, uid))
+        db.execute("insert into ledger values(?,?,?,?)", (int(time.time()), by, uid, amount))
+    db.commit()
+    return uid, amount, "✅ تأیید شد" if ok else "❌ رد شد"
+
+async def tell(rid, uid, amount, done):
+    try:
+        await BOT.send_message(uid, f"درخواست شارژ #{rid} ({amount:g} اعتبار): {done}")
+    except Exception:
+        pass
 
 class Charge(BaseModel):
     id: int
@@ -133,6 +246,8 @@ class Charge(BaseModel):
 
 @api.post("/api/admin/balance")
 def charge(c: Charge, a=Depends(admin)):
+    if not math.isfinite(c.amount):
+        raise HTTPException(400, "مقدار نامعتبر")
     cur = db.execute("update users set balance=balance+? where id=? and balance+?>=0", (c.amount, c.id, c.amount))
     if not cur.rowcount:
         raise HTTPException(400, "کاربر پیدا نشد یا موجودی منفی می‌شه")
@@ -196,18 +311,41 @@ def menu(*rows, back=True):
 
 def section(name, uid):
     if name == "adm":
-        rows = [[btn("📢 کانال‌ها", "m:ch"), btn("💬 پشتیبانی", "m:sup")],
-                [btn("💰 کیف پول", "m:money"), btn("📝 متن‌ها", "m:text")],
+        mark = lambda ok: "🟢" if ok else "🔴"
+        one = lambda q: db.execute(q).fetchone()[0]
+        text = ("⚙️ پنل مدیریت تل ادز\n━━━━━━━━━━━━━━\n"
+                f"👤 کاربرها: {one('select count(*) from users')}\n"
+                f"🧾 درخواست در انتظار: {one("select count(*) from requests where status='pending'")}\n"
+                f"📢 کانال‌ها: {one('select count(*) from channels')}\n━━━━━━━━━━━━━━\n"
+                f"{mark(get_token('support'))} پشتیبانی (ربات و مینی‌اپ)\n"
+                f"{mark(get_token('card') or get_token('wallet'))} پرداخت\n"
+                f"{mark(get_token('ads'))} توکن ادز")
+        pay_btn = InlineKeyboardButton(text="💳 پرداخت", callback_data="m:money", style="primary")
+        rows = [[pay_btn, btn("🧾 درخواست‌ها", "m:req")],
+                [btn("📢 کانال‌ها", "m:ch"), btn("💬 پشتیبانی", "m:sup")],
+                [btn("👤 کاربرها", "m:users"), btn("📝 متن‌ها", "m:text")],
                 [btn("📊 آمار", "m:stats")] + ([btn("👮 ادمین‌ها", "m:team")] if uid == ADMIN else [])]
-        return "⚙️ پنل مدیریت", menu(*rows, back=False)
+        return text, menu(*rows, back=False)
     if name == "ch":
         rows = [[btn("❌ " + t, f"del:{i}")] for i, t in db.execute("select id,title from channels order by id")]
         return "📢 کانال‌ها\nبرای حذف روی اسمش بزن.", menu(*rows, [btn("➕ افزودن کانال", "set:chname")])
     if name == "sup":
-        return f"💬 پشتیبان: {get_token('support') or 'ثبت نشده'}", menu([btn("✏️ تغییر آیدی", "set:support")])
+        return f"💬 پشتیبانی ربات و مینی‌اپ\n\nآیدی فعلی: {get_token('support') or 'ثبت نشده'}", menu([btn("✏️ تغییر آیدی", "set:support")])
     if name == "money":
-        return (f"💰 کارت: {get_token('card') or 'ثبت نشده'}",
-                menu([btn("💳 تغییر کارت", "set:card")], [btn("➕ شارژ کاربر", "set:charge")]))
+        show = lambda k: get_token(k) or "خالی"
+        return (f"💳 تنظیمات پرداخت\n\nکارت: {show('card')}\nصاحب کارت: {show('holder')}\nکیف پول: {show('wallet')}\n"
+                f"حداقل شارژ: {num('minpay'):g}\nقیمت هر اعتبار (تومان): {num('rate'):g}",
+                menu([btn("شماره کارت", "set:card"), btn("صاحب کارت", "set:holder")],
+                     [btn("آدرس کیف پول", "set:wallet")],
+                     [btn("حداقل شارژ", "set:minpay"), btn("قیمت اعتبار", "set:rate")]))
+    if name == "req":
+        rows = [[btn(f"#{i} | {a:g} | {u}", f"req:{i}")] for i, u, a in db.execute(
+            "select id,user_id,amount from requests where status='pending' order by id limit 10")]
+        return ("🧾 درخواست‌های در انتظار" if rows else "درخواست تازه‌ای نیست."), menu(*rows)
+    if name == "users":
+        lines = "\n".join(f"{i} | {n} | {b:g}" for i, n, b in db.execute(
+            "select id,name,balance from users order by rowid desc limit 20"))
+        return "👤 آخرین کاربرها (آیدی | اسم | موجودی)\n" + lines, menu([btn("➕ شارژ / کسر دستی", "set:charge")])
     if name == "text":
         return "📝 متن‌ها", menu([btn("👋 متن خوش‌آمد", "set:welcome")])
     if name == "stats":
@@ -217,7 +355,9 @@ def section(name, uid):
     return "👮 ادمین‌ها\n" + ids, menu([btn("➕ افزودن", "set:addadmin"), btn("➖ حذف", "set:deladmin")])
 
 HINTS = {"chname": "اسم دکمه‌ی کانال رو بفرست.", "support": "آیدی پشتیبان رو بفرست. (برای پاک کردن: -)",
-         "card": "شماره کارت و اسم صاحبش رو بفرست. (پاک کردن: -)", "welcome": "متن خوش‌آمد رو بفرست. (متن پیش‌فرض: -)",
+         "card": "شماره کارت رو بفرست. (پاک کردن: -)", "holder": "اسم صاحب کارت رو بفرست. (پاک کردن: -)",
+         "wallet": "آدرس کیف پول و اسم شبکه رو بفرست. (پاک کردن: -)",
+         "minpay": "حداقل شارژ (عدد) رو بفرست.", "rate": "قیمت هر اعتبار به تومان (عدد) رو بفرست.", "welcome": "متن خوش‌آمد رو بفرست. (متن پیش‌فرض: -)",
          "charge": "آیدی عددی و مقدار رو با فاصله بفرست:\n123456789 20",
          "addadmin": "آیدی عددی ادمین رو بفرست.", "deladmin": "آیدی عددی ادمین رو بفرست."}
 
@@ -230,8 +370,14 @@ async def on_button(c: CallbackQuery):
         return await c.answer("دسترسی نداری", show_alert=True)
     if uid != ADMIN and data in ("m:team", "set:addadmin", "set:deladmin"):
         return await c.answer("فقط سوپر ادمین", show_alert=True)
+    if data.startswith("pay:"):
+        _, verdict, rid = data.split(":")
+        return await decide(c, verdict, int(rid))
     await c.answer()
     pending.pop(uid, None)
+    if data.startswith("req:"):
+        rid = int(data[4:])
+        return await c.message.answer(request_text(rid), reply_markup=request_buttons(rid))
     if data.startswith("set:"):
         key = data[4:]
         pending[uid] = (key, "")
@@ -267,14 +413,16 @@ async def on_value(m: Message):
             db.execute("insert into channels(title,username) values(?,?)", (extra, clean_username(text)))
             db.commit()
             back = "ch"
-        elif key in ("support", "card", "welcome"):
+        elif key in ("support", "card", "welcome", "holder", "wallet", "minpay", "rate"):
             value = "" if text == "-" else text[:1000]
+            if key in ("minpay", "rate") and value not in ("", "-"):
+                value = f"{abs(float(value)):.12g}"
             set_token(key, clean_username(value) if key == "support" and value else value)
-            back = {"support": "sup", "card": "money", "welcome": "text"}[key]
+            back = {"support": "sup", "welcome": "text"}.get(key, "money")
         elif key == "charge":
             target, amount = text.split()
             charge(Charge(id=int(target), amount=float(amount)), {"id": uid})
-            back = "money"
+            back = "users"
         elif uid == ADMIN:
             admins(Member(id=int(text), remove=key == "deladmin"), None)
             back = "team"
@@ -285,7 +433,8 @@ async def on_value(m: Message):
     await m.answer("✅ ذخیره شد.\n\n" + title, reply_markup=kb)
 
 async def main():
-    bot = Bot(BOT_TOKEN)
+    global BOT
+    bot = BOT = Bot(BOT_TOKEN)
     await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="تل ادز", web_app=WebAppInfo(url=URL)))
     server = uvicorn.Server(uvicorn.Config(api, host="127.0.0.1", port=int(os.getenv("PORT", "8010"))))
     polling = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
@@ -456,10 +605,25 @@ APP_JS = r'''(async () => {
   q('#newname').value = me.name;
   q('.who .tag').textContent = 'ID: ' + me.id;
   bal = me.balance; draw();
-  const help = q('[data-p2=charge] small');
-  q('#top').hidden = true;
-  q('[data-p2=charge] h2').textContent = 'شارژ حساب';
-  help.textContent = (me.card ? 'کارت: ' + me.card + ' | ' : '') + 'رسید رو برای پشتیبانی بفرست تا حسابت شارژ بشه.';
+  const box = q('[data-p2=charge]');
+  box.innerHTML = '<h2>شارژ حساب</h2><select class="f"></select><small></small><input class="f" type="number" placeholder="مقدار اعتبار"><small></small><input class="f" placeholder="شماره پیگیری / هش تراکنش"><button class="cta">ثبت درخواست شارژ</button>';
+  const [way, amt, ref] = box.querySelectorAll('select, input'), [info, price] = box.querySelectorAll('small'), send = box.querySelector('button');
+  if (me.card) way.add(new Option('کارت به کارت', 'card'));
+  if (me.wallet) way.add(new Option('کیف پول ارزی', 'wallet'));
+  if (!way.length) { info.textContent = 'پرداخت هنوز فعال نشده.'; send.disabled = true; }
+  const show = () => {
+    if (way.value) info.textContent = way.value === 'card' ? me.card + ' ' + me.holder : me.wallet;
+    price.textContent = me.rate && +amt.value ? 'مبلغ: ' + (me.rate * amt.value).toLocaleString('fa-IR') + ' تومان' : (me.minpay ? 'حداقل: ' + me.minpay : '');
+  };
+  way.onchange = amt.oninput = show; show();
+  send.onclick = async () => {
+    send.disabled = true;
+    try {
+      await call('/api/pay', {amount: +amt.value, method: way.value, ref: ref.value.trim()});
+      ref.value = ''; say('ثبت شد؛ بعد از تأیید، موجودیت اضافه می‌شه.');
+    } catch (e) { say(typeof e.message === 'string' && !e.message.startsWith('[') ? e.message : 'مقدار و شماره پیگیری رو درست وارد کن.'); }
+    send.disabled = false;
+  };
   if (me.support) {
     const b = q('#me .line[data-h]');
     b.removeAttribute('data-h');
@@ -468,55 +632,86 @@ APP_JS = r'''(async () => {
   const open = () => { const t = new URLSearchParams(location.search).get('tab'), b = t && q(`nav [data-go="${CSS.escape(t)}"]`); if (b) b.click(); };
   if (!me.admin) return open();
 
-  const add = (tag, parent, props) => parent.appendChild(Object.assign(document.createElement(tag), props));
-  const sec = add('section', q('main'), {id: 'adm', hidden: true});
-  add('button', q('nav'), {textContent: 'مدیریت'}).dataset.go = 'adm';
-  const card = title => { const c = add('div', sec, {className: 'card'}); add('h2', c, {textContent: title}); return c; };
-  const field = (c, placeholder, type = 'text') => add('input', c, {className: 'f', placeholder, type});
-  const button = (c, text, fn) => add('button', c, {className: 'cta', textContent: text, onclick: async () => {
-    try { await fn(); say('انجام شد.'); await load(); } catch (e) { say(e.message); }
-  }});
-
-  const stats = card('آمار');
-  const info = add('b', stats, {});
-  const set = card('تنظیمات');
-  const support = field(set, 'آیدی پشتیبان (بدون @)');
-  const cardNo = field(set, 'شماره کارت و اسم صاحبش');
-  const welcome = add('textarea', set, {className: 'f', rows: 3, placeholder: 'متن خوش‌آمد ربات'});
-  button(set, 'ذخیره تنظیمات', () => call('/api/admin/settings', {support: support.value, card: cardNo.value, welcome: welcome.value}));
-  const money = card('شارژ کاربر');
-  const uid = field(money, 'آیدی عددی کاربر', 'number');
-  const amount = field(money, 'مقدار (منفی = کم کردن)', 'number');
-  button(money, 'اعمال', async () => {
-    if (!await new Promise(ok => tg.showConfirm('موجودی کاربر ' + uid.value + ' به اندازه ' + amount.value + ' تغییر کنه؟', ok))) throw new Error('لغو شد.');
-    return call('/api/admin/balance', {id: +uid.value, amount: +amount.value});
-  });
-  const users = add('div', card('کاربرها (۵۰ تای آخر)'), {});
-
-  let admins;
+  const el = (tag, parent, props = {}) => parent.appendChild(Object.assign(document.createElement(tag), props));
+  const sec = el('section', q('main'), {id: 'adm', hidden: true});
+  el('button', q('nav'), {textContent: 'مدیریت'}).dataset.go = 'adm';
+  el('h1', sec, {textContent: 'مدیریت'});
+  const stats = el('div', sec, {className: 'two'}), menu = el('div', sec, {className: 'g g2'}), body = el('div', sec);
+  let d, page = 'req';
+  const card = title => { const c = el('div', body, {className: 'card'}); if (title) el('h2', c, {textContent: title}); return c; };
+  const field = (c, placeholder, value = '') => el('input', c, {className: 'f', placeholder, value});
+  const act = async fn => { try { await fn(); say('انجام شد.'); await load(); } catch (e) { say(e.message); } };
+  const button = (c, text, fn) => el('button', c, {className: 'cta', textContent: text, onclick: () => act(fn)});
+  const sure = text => new Promise(ok => tg.showConfirm(text, ok));
+  const settings = (title, items) => {
+    const c = card(title), inputs = items.map(([key, label]) => {
+      el('small', c, {textContent: label});
+      return [key, field(c, label, d.settings[key])];
+    });
+    button(c, 'ذخیره', async () => { for (const [key, i] of inputs) await call('/api/admin/set', {key, value: i.value}); });
+  };
+  const pages = {
+    req: ['🧾 درخواست‌ها', () => {
+      if (!d.requests.length) card().textContent = 'درخواست تازه‌ای نیست.';
+      for (const [id, user, amount, method, ref] of d.requests) {
+        const c = card(`#${id} | ${amount} اعتبار`);
+        el('small', c, {textContent: `کاربر ${user} | ${method === 'card' ? 'کارت' : 'کیف پول'} | پیگیری: ${ref}`});
+        const row = el('div', c, {className: 'two'});
+        for (const [text, ok] of [['✅ تأیید', true], ['❌ رد', false]])
+          button(row, text, async () => { if (!await sure(text + ' درخواست #' + id + '؟')) throw new Error('لغو شد.'); await call('/api/admin/decide', {id, ok}); });
+      }
+    }],
+    pay: ['💳 پرداخت', () => {
+      settings('کارت به کارت', [['card', 'شماره کارت'], ['holder', 'صاحب کارت']]);
+      settings('کیف پول ارزی', [['wallet', 'آدرس و شبکه']]);
+      settings('قیمت‌گذاری', [['rate', 'قیمت هر اعتبار (تومان)'], ['minpay', 'حداقل شارژ']]);
+    }],
+    sup: ['💬 پشتیبانی', () => {
+      settings('پشتیبانی ربات و مینی‌اپ', [['support', 'آیدی (بدون @)']]);
+      settings('متن‌ها', [['welcome', 'متن خوش‌آمد ربات']]);
+    }],
+    ch: ['📢 کانال‌ها', () => {
+      const add = card('افزودن کانال'), title = field(add, 'اسم دکمه'), name = field(add, 'یوزرنیم کانال');
+      button(add, 'افزودن', () => call('/api/admin/channel', {title: title.value, username: name.value}));
+      for (const [id, t, u] of d.channels) {
+        const c = card(t); el('small', c, {textContent: '@' + u});
+        button(c, 'حذف', async () => { if (!await sure('کانال حذف بشه؟')) throw new Error('لغو شد.'); await call('/api/admin/channel', {delete: id}); });
+      }
+    }],
+    users: ['👤 کاربرها', () => {
+      const c = card('شارژ / کسر دستی'), id = field(c, 'آیدی کاربر'), amount = field(c, 'مقدار (منفی = کسر)');
+      button(c, 'اعمال', async () => { if (!await sure(`${id.value} : ${amount.value} ؟`)) throw new Error('لغو شد.'); await call('/api/admin/balance', {id: +id.value, amount: +amount.value}); });
+      const list = card('۵۰ کاربر آخر');
+      for (const [uid, name, balance] of d.users)
+        el('button', list, {className: 'line', textContent: `${name} | ${uid} | ${balance}`, onclick: () => { id.value = uid; amount.focus(); }});
+    }]
+  };
   if (me.super) {
-    const team = card('ادمین‌ها');
-    admins = add('small', team, {});
-    const aid = field(team, 'آیدی عددی ادمین', 'number');
-    button(team, 'افزودن ادمین', () => call('/api/admin/admins', {id: +aid.value}));
-    button(team, 'حذف ادمین', () => call('/api/admin/admins', {id: +aid.value, remove: true}));
-    for (const [kind, label] of [['bot', 'توکن ربات'], ['ads', 'توکن ادز']]) {
-      const c = card(label), st = add('small', c, {});
-      const input = field(c, 'توکن جدید', 'password');
-      const show = async () => st.textContent = (await call('/api/tokens'))[kind];
-      button(c, 'تست و ذخیره', async () => { await call('/api/tokens', {kind, value: input.value}); input.value = ''; if (kind === 'ads') await show(); });
-      show();
+    pages.team = ['👮 ادمین‌ها', () => {
+      const c = card('ادمین‌ها'); el('small', c, {textContent: d.admins.join('، ') || 'ادمین دیگه‌ای نیست.'});
+      const id = field(c, 'آیدی عددی');
+      button(c, 'افزودن', () => call('/api/admin/admins', {id: +id.value}));
+      button(c, 'حذف', () => call('/api/admin/admins', {id: +id.value, remove: true}));
+    }];
+    pages.keys = ['🔑 توکن‌ها', () => {
+      for (const [kind, label] of [['bot', 'توکن ربات'], ['ads', 'توکن ادز']]) {
+        const c = card(label), st = el('small', c), input = field(c, 'توکن جدید');
+        input.type = 'password';
+        call('/api/tokens').then(t => st.textContent = t[kind]);
+        button(c, 'تست و ذخیره', () => call('/api/tokens', {kind, value: input.value}));
+      }
+    }];
+  }
+  const render = () => {
+    stats.innerHTML = menu.innerHTML = body.innerHTML = '';
+    for (const [label, n] of [['کاربرها', d.count], ['در انتظار', d.requests.length]]) {
+      const c = el('div', stats, {className: 'card'}); el('b', c, {textContent: n}); el('small', c, {textContent: label});
     }
-  }
-  async function load() {
-    const d = await call('/api/admin');
-    info.textContent = 'کاربرها: ' + d.count + ' | مجموع موجودی: ' + d.total;
-    support.value = d.settings.support; cardNo.value = d.settings.card; welcome.value = d.settings.welcome;
-    users.textContent = '';
-    for (const [id, name, balance] of d.users)
-      add('button', users, {className: 'line', textContent: `${name} | ${id} | ${balance}`, onclick: () => { uid.value = id; amount.focus(); }});
-    if (admins) admins.textContent = d.admins.join('، ') || 'ادمین دیگه‌ای نیست.';
-  }
+    for (const [key, [label]] of Object.entries(pages))
+      el('button', menu, {textContent: label, className: key === page ? 'on' : '', onclick: () => { page = key; render(); }});
+    pages[page][1]();
+  };
+  async function load() { d = await call('/api/admin'); render(); }
   await load();
   open();
 })();
