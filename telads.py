@@ -566,9 +566,9 @@ INDEX_HTML = r'''<!doctype html>
 <meta name="claude:search" content="TelAds is a demo of a Persian Telegram ads mini app. You can fill in an ad with targeting, budget and live preview, see your ads, and top up a demo balance. Right-to-left, mobile cards with a floating bottom menu.">
 <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700;900&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#eef0fb;--card:#fff;--ink:#181a3a;--mute:#676a8c;--main:#4b3df0;--line:#dcdef2;--soft:#f5f6fd;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
-@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#111230;--card:#1b1d45;--ink:#eef0ff;--mute:#a3a6cc;--main:#8a80ff;--line:#2e3163;--soft:#15173a;color-scheme:dark}}
-:root[data-theme=dark]{--bg:#111230;--card:#1b1d45;--ink:#eef0ff;--mute:#a3a6cc;--main:#8a80ff;--line:#2e3163;--soft:#15173a;color-scheme:dark}
+:root{--bg:#f3f6f4;--card:#fff;--ink:#10231f;--mute:#5c736d;--main:#0f766e;--line:#d9e4e0;--soft:#eef5f2;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0d1715;--card:#14231f;--ink:#e8f3ef;--mute:#93aca5;--main:#2dd4bf;--line:#24392f;--soft:#101e1b;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0d1715;--card:#14231f;--ink:#e8f3ef;--mute:#93aca5;--main:#2dd4bf;--line:#24392f;--soft:#101e1b;color-scheme:dark}
 *{box-sizing:border-box;margin:0}[hidden]{display:none!important}
 body{background:var(--bg);color:var(--ink);font:15px/1.8 Vazirmatn,Tahoma,sans-serif}
 main{max-width:460px;margin:auto;padding:14px 14px 120px}
@@ -583,7 +583,7 @@ button{cursor:pointer;background:var(--card);border:1px solid var(--line);border
 .f{width:100%;background:var(--soft);border:1px solid var(--line);border-radius:14px;padding:11px 12px;margin-top:8px}
 :focus-visible{outline:3px solid #ffb020}
 .g{display:grid;gap:8px;grid-template-columns:repeat(4,1fr);margin-top:8px}.g2{grid-template-columns:1fr 1fr}
-.on,.cta{background:linear-gradient(100deg,#5b4bff,#b847c4)!important;color:#fff!important;border-color:transparent}
+.on,.cta{background:linear-gradient(100deg,#0f766e,#115e59)!important;color:#fff!important;border-color:transparent}
 .cta{width:100%;font-weight:600;padding:14px;margin-top:12px;border-radius:18px}
 label.opt{display:flex;gap:10px;align-items:center;margin-top:8px}
 input[type=checkbox],input[type=radio]{width:20px;height:20px;accent-color:var(--main);flex:none}
@@ -594,7 +594,7 @@ input[type=checkbox],input[type=radio]{width:20px;height:20px;accent-color:var(-
 nav{position:fixed;bottom:calc(10px + env(safe-area-inset-bottom,0px));left:12px;right:12px;max-width:430px;margin:auto;display:flex;gap:4px;background:var(--card);border:1px solid var(--line);border-radius:26px;padding:8px;box-shadow:0 12px 30px -12px #0007}
 nav button{flex:1;border:0;font-size:13px;padding:8px 2px}
 h1,h2,b{font-weight:700}
-.ava{width:72px;height:72px;border-radius:50%;background:linear-gradient(135deg,#5b4bff,#e0489e);color:#fff;display:grid;place-items:center;font-size:30px;flex:none}
+.ava{width:72px;height:72px;border-radius:50%;background:linear-gradient(135deg,#0f766e,#f97352);color:#fff;display:grid;place-items:center;font-size:30px;flex:none}
 .who{display:flex;gap:14px;align-items:center}
 .tag{display:inline-block;border:1px solid var(--line);border-radius:12px;padding:0 10px;font-size:13px;margin-inline-end:6px}
 .wal{background:var(--soft);border-radius:18px;padding:14px;margin-top:14px}.wal .cta{width:auto;margin:0;padding:11px 16px}
@@ -604,28 +604,35 @@ h1,h2,b{font-weight:700}
 .line{display:flex;gap:12px;align-items:center;width:100%;text-align:start;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:14px 4px;color:inherit;text-decoration:none}
 details.line{display:block}details summary{display:flex;gap:12px;align-items:center;cursor:pointer;list-style:none;font-weight:700}details summary::-webkit-details-marker{display:none}details summary::after{content:'‹';margin-inline-start:auto;font-size:22px}details[open] summary::after{transform:rotate(-90deg)}details p{color:var(--mute);margin-top:10px}
 .empty{text-align:center}.hero{font-size:76px;line-height:1.4}.three{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0}.three span{border:1px solid var(--line);border-radius:18px;padding:10px 4px;font-size:12px}.soft{display:block;margin:10px auto 0}
-.pass{background:linear-gradient(135deg,#241c6b,#5b4bff 60%,#b847c4);color:#fff;border-radius:26px;padding:20px;margin-top:14px}.pass small{color:#ffffffb8}.pass .big{font-size:34px;font-weight:900;display:block}.pass button{background:#fff;color:#241c6b;border:0;font-weight:700}
+.pass{background:linear-gradient(135deg,#073b36,#0f766e 60%,#115e59);color:#fff;border-radius:26px;padding:20px;margin-top:14px}.pass small{color:#ffffffb8}.pass .big{font-size:34px;font-weight:900;display:block}.pass button{background:#fff;color:#073b36;border:0;font-weight:700}
 .pass .tag{border-color:#fff5}
 .acts{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:14px;text-align:center}.acts button{border:0;background:none;padding:4px 0;font-size:12px}.acts i{font-style:normal;display:grid;place-items:center;width:54px;height:54px;margin:0 auto 4px;border-radius:50%;background:var(--card);border:1px solid var(--line);font-size:22px}
 .step h2::before{content:attr(data-n);display:inline-grid;place-items:center;width:28px;height:28px;border-radius:9px;background:var(--main);color:#fff;margin-inline-end:8px;font-size:14px}
 .amt{font-size:30px;font-weight:900;text-align:center}
 .hist{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}.chip{border-radius:10px;padding:0 10px;font-size:12px;background:#f59e0b26}.chip.ok{background:#10b98126}.chip.no{background:#ef444426}
 nav button i{display:block;font-style:normal;font-size:20px}nav button.on i{transform:scale(1.15)}
-.orbit{position:relative;width:220px;height:130px;margin:10px auto 0}.orbit b{position:absolute;left:60px;top:15px;width:100px;height:100px;border-radius:32px;background:linear-gradient(135deg,#5b4bff,#b847c4);display:grid;place-items:center;font-size:44px;transform:rotate(-8deg)}
+.orbit{position:relative;width:220px;height:130px;margin:10px auto 0}.orbit b{position:absolute;left:60px;top:15px;width:100px;height:100px;border-radius:32px;background:linear-gradient(135deg,#0f766e,#115e59);display:grid;place-items:center;font-size:44px;transform:rotate(-8deg)}
 .orbit i{position:absolute;font-style:normal;width:38px;height:38px;border-radius:14px;background:var(--card);border:1px solid var(--line);display:grid;place-items:center}.orbit i:nth-of-type(1){left:6px;top:10px}.orbit i:nth-of-type(2){right:6px;top:4px}.orbit i:nth-of-type(3){left:22px;bottom:2px}.orbit i:nth-of-type(4){right:16px;bottom:8px}
 #goal button{padding:10px 2px;font-size:12px}#goal button::before{content:attr(data-i);display:block;font-size:26px}
 #ava{appearance:none;width:46px;height:26px;border-radius:20px;background:var(--line);position:relative}#ava::after{content:'';position:absolute;top:3px;right:3px;width:20px;height:20px;border-radius:50%;background:#fff}#ava:checked{background:var(--main)}#ava:checked::after{right:23px}
 .ad{white-space:pre-wrap;overflow-wrap:anywhere}
 .link{border:0;background:none;color:var(--main);padding:0}.stepper{border:1px solid var(--line);border-radius:20px;padding:10px;background:var(--soft);margin-bottom:8px}.stepper button{width:52px;height:52px;font-size:22px}
 .method{border:2px solid var(--main);border-radius:18px;padding:14px;background:var(--soft)}.method b{margin-inline-start:auto}
+.card,.pass,.tile{border-radius:14px}.cta{border-radius:12px}.f,button{border-radius:10px}
+.orbit b{border-radius:50%;transform:none;box-shadow:0 0 0 10px #f9735226}.orbit i{border-radius:50%}
+nav{left:0;right:0;bottom:0;max-width:460px;border-radius:18px 18px 0 0;border-width:1px 0 0;padding:6px 8px calc(6px + env(safe-area-inset-bottom,0px))}
+nav button.on{background:none!important;color:var(--main)!important;font-weight:700}
+nav button[data-go=new] i{width:54px;height:54px;margin:-28px auto 2px;border-radius:50%;background:#f97352;border:4px solid var(--card);display:grid;place-items:center}
+nav button[data-go=adm]::before{content:'🛠';display:block;font-size:20px}
+#cv{font-size:20px;font-variant-numeric:tabular-nums}.stepper button:active{background:var(--main);color:#fff;transform:scale(.94)}
 </style></head><body>
 <main>
 <header><button id="bal" data-go="wallet"></button><button id="theme">تم روشن / تاریک</button></header>
 
 <section id="new">
-<div class="orbit"><b>📣</b><i>❤️</i><i>👁</i><i>⭐</i><i>🎯</i></div><h1>ایجاد تبلیغ جدید</h1>
+<div class="orbit"><b>📣</b><i>✨</i><i>👀</i><i>🔥</i><i>🎯</i></div><h1>ایجاد تبلیغ جدید</h1>
 <div class="card" id="low">موجودی کافی نیست. <button data-go="wallet">شارژ حساب</button></div>
-<div class="card"><h2>هدف تبلیغ<button data-h="تبلیغت کجا دیده بشه.">؟</button></h2><div class="g" id="goal"><button class="on" data-i="📢">کانال‌ها</button><button data-i="🤖">ربات‌ها</button><button data-i="🔎">جستجو</button><button data-i="👥">کاربران</button></div></div>
+<div class="card"><h2>هدف تبلیغ<button data-h="تبلیغت کجا دیده بشه.">؟</button></h2><div class="g" id="goal"><button class="on" data-i="📣">کانال‌ها</button><button data-i="🤖">ربات‌ها</button><button data-i="🔍">جستجو</button><button data-i="👥">کاربران</button></div></div>
 <div class="card"><h2>عنوان تبلیغ<button data-h="اسم کوتاه تبلیغ.">؟</button></h2><input class="f" id="t" maxlength="32" placeholder="عنوان را وارد کن"></div>
 <div class="card"><h2>متن تبلیغ<button data-h="حداکثر ۱۶۰ حرف.">؟</button></h2><button id="ai">پیشنهاد متن آماده</button><textarea class="f" id="x" rows="4" maxlength="160" placeholder="متن تبلیغ"></textarea><small id="n"></small></div>
 <div class="card"><h2>آدرس تبلیغ<button data-h="لینک کانال یا رباتت.">؟</button></h2><input class="f" id="l" dir="ltr" placeholder="https://t.me/..."><label class="opt"><input type="checkbox" id="ava">نمایش عکس پروفایل در تبلیغ</label></div>
@@ -644,20 +651,20 @@ nav button i{display:block;font-style:normal;font-size:20px}nav button.on i{tran
 </section>
 
 <section id="ads" hidden><div class="row" style="margin-top:14px"><span class="tag">📣 تبلیغات</span><span class="tag" style="color:#0f9f6e">● آماده برای شروع</span></div><div id="list"><div class="card empty"><div class="hero">📢</div><h2>هنوز تبلیغی ثبت نکردی</h2><p class="mute">اولین کمپینت رو بساز و پیامت رو به کاربرای تلگرام نشون بده.</p><div class="three"><span>🎯<br>هدفمندی دقیق</span><span>✅<br>بررسی تلگرام</span><span>📊<br>پیگیری وضعیت</span></div><button class="cta" data-go="new">🚀 ایجاد تبلیغ</button><button class="soft" data-go="me" data-s="calc">✨ بودجه‌ت چند بازدید می‌ده؟</button><button class="soft" data-go="me" data-s="tpl">📚 قالب‌های تبلیغ</button></div></div></section>
-<section id="guide" hidden><h2 style="margin-top:18px">📖 راهنما</h2><div class="card"><details class="line"><summary><i style="--c:#0ea5e9">＋</i>راهنمای ثبت تبلیغ</summary><p>هدف رو انتخاب کن، عنوان و متن و لینک رو بنویس، بودجه و CPM رو تعیین کن، قوانین رو تأیید کن و ثبت کن.</p></details><details class="line"><summary><i style="--c:#10b981">▣</i>راهنمای شارژ حساب</summary><p>از پروفایل «شارژ حساب» رو بزن. تعداد اعتبار رو انتخاب کن و از درگاه پرداخت کن. بعد از پرداخت موفق، حسابت خودکار شارژ می‌شه.</p></details><details class="line"><summary><i style="--c:#7c6cff">⋲</i>راهنمای دعوت دیگران</summary><p>لینک دعوتت توی پروفایله. لینک فعلی نمونه‌ست و پاداشش بعد از وصل شدن ربات فعال می‌شه.</p></details><details class="line"><summary><i style="--c:#f59e0b">⛨</i>راهنمای خطاها</summary><p>«موجودی کافی نیست»: حساب رو شارژ کن یا بودجه رو کم کن. «لینک ناقص»: آدرس باید با https://t.me/ شروع بشه.</p></details></div></section>
+<section id="guide" hidden><h2 style="margin-top:18px">📖 راهنما</h2><div class="card"><details class="line"><summary><i style="--c:#0ea5e9">＋</i>راهنمای ثبت تبلیغ</summary><p>هدف رو انتخاب کن، عنوان و متن و لینک رو بنویس، بودجه و CPM رو تعیین کن، قوانین رو تأیید کن و ثبت کن.</p></details><details class="line"><summary><i style="--c:#10b981">▣</i>راهنمای شارژ حساب</summary><p>از پروفایل «شارژ حساب» رو بزن. تعداد اعتبار رو انتخاب کن و از درگاه پرداخت کن. بعد از پرداخت موفق، حسابت خودکار شارژ می‌شه.</p></details><details class="line"><summary><i style="--c:#f97352">⋲</i>راهنمای دعوت دیگران</summary><p>لینک دعوتت توی پروفایله. لینک فعلی نمونه‌ست و پاداشش بعد از وصل شدن ربات فعال می‌شه.</p></details><details class="line"><summary><i style="--c:#f59e0b">⛨</i>راهنمای خطاها</summary><p>«موجودی کافی نیست»: حساب رو شارژ کن یا بودجه رو کم کن. «لینک ناقص»: آدرس باید با https://t.me/ شروع بشه.</p></details></div></section>
 <section id="me" hidden>
 <div class="pass"><div class="who"><div class="ava">ت</div><div><h2 id="uname">کاربر تل‌ادز</h2><span class="tag">ID: 123456789</span></div></div>
 <div class="row" style="margin-top:18px"><div><small>موجودی تبلیغاتی</small><span class="big" id="pbal"></span></div><button data-go="wallet">＋ شارژ</button></div></div>
-<div class="two"><button class="tile" data-go="wallet"><i style="--c:#0ea5e9">＋</i><b>شارژ حساب</b><small>خرید اعتبار</small></button><button class="tile" data-s="send"><i style="--c:#7c6cff">⇄</i><b>انتقال اعتبار</b><small>به کاربران دیگه</small></button><button class="tile" data-s="tpl"><i style="--c:#f59e0b">❖</i><b>قالب‌های تبلیغ</b><small>متن‌های آماده</small></button><button class="tile" data-s="invite"><i style="--c:#10b981">⋲</i><b>دعوت دوستان</b><small>اعتبار هدیه بگیر</small></button></div>
+<div class="two"><button class="tile" data-go="wallet"><i style="--c:#0ea5e9">💎</i><b>شارژ حساب</b><small>خرید اعتبار</small></button><button class="tile" data-s="send"><i style="--c:#f97352">💸</i><b>انتقال اعتبار</b><small>به کاربران دیگه</small></button><button class="tile" data-s="tpl"><i style="--c:#f59e0b">📝</i><b>قالب‌های تبلیغ</b><small>متن‌های آماده</small></button><button class="tile" data-s="invite"><i style="--c:#10b981">🤝</i><b>دعوت دوستان</b><small>اعتبار هدیه بگیر</small></button></div>
 <div class="card" id="sheet" hidden>
 <div data-p2="send"><h2>انتقال اعتبار</h2><input class="f" id="to" inputmode="numeric" placeholder="آیدی عددی گیرنده"><input class="f" id="amt" type="number" placeholder="مقدار"><button class="cta" id="give">انتقال</button></div>
 <div data-p2="tpl"><h2>قالب‌ها</h2><button class="f tpl">تخفیف ویژه‌ی این هفته رو از دست نده!</button><button class="f tpl">هر روز یه نکته‌ی کاربردی، همین‌جا.</button></div>
 <div data-p2="invite"><h2>لینک دعوت (نمونه)</h2><input class="f" dir="ltr" readonly value="https://t.me/YourBot?start=ref123"></div>
 <div data-p2="edit"><h2>ویرایش پروفایل</h2><input class="f" id="newname" maxlength="30" placeholder="اسم نمایشی"><input class="f" type="email" dir="ltr" placeholder="email"></div>
-<div data-p2="calc"><h2>محاسبه‌گر بازدید</h2><input class="f" id="coins" type="number" value="100"><small id="calc"></small></div>
+<div data-p2="calc"><h2>محاسبه‌گر بازدید</h2><input class="f" id="coins" type="number" value="10000"><small id="calc"></small></div>
 </div>
 <h2 style="margin-top:18px">پروفایل</h2>
-<div class="card"><button class="line" data-s="edit"><i style="--c:#7c6cff">☺</i><span><b>ویرایش پروفایل</b><small>اسم و ایمیل</small></span></button><button class="line" data-s="calc"><i style="--c:#0ea5e9">✦</i><span><b>بودجه‌ت چند بازدید می‌ده؟</b><small>محاسبه‌گر</small></span></button><button class="line" data-h="آیدی پشتیبانی هنوز تنظیم نشده."><i style="--c:#10b981">☎</i><span><b>پشتیبانی آنلاین</b><small>ارتباط با ما</small></span></button><a class="line" href="https://ads.telegram.org/tos" target="_blank" rel="noopener"><i style="--c:#f59e0b">⛨</i><span><b>شرایط استفاده</b><small>Telegram Ad Platform Terms</small></span></a></div>
+<div class="card"><button class="line" data-s="edit"><i style="--c:#f97352">☺</i><span><b>ویرایش پروفایل</b><small>اسم و ایمیل</small></span></button><button class="line" data-s="calc"><i style="--c:#0ea5e9">✦</i><span><b>بودجه‌ت چند بازدید می‌ده؟</b><small>محاسبه‌گر</small></span></button><button class="line" data-h="آیدی پشتیبانی هنوز تنظیم نشده."><i style="--c:#10b981">☎</i><span><b>پشتیبانی آنلاین</b><small>ارتباط با ما</small></span></button><a class="line" href="https://ads.telegram.org/tos" target="_blank" rel="noopener"><i style="--c:#f59e0b">⛨</i><span><b>شرایط استفاده</b><small>Telegram Ad Platform Terms</small></span></a></div>
 </section>
 <section id="wallet" hidden>
 <div class="pass"><small>کیف پول تل‌ادز</small><span class="big" id="wbal">۰ اعتبار</span></div>
@@ -668,10 +675,10 @@ nav button i{display:block;font-style:normal;font-size:20px}nav button.on i{tran
 </section>
 <p class="card" id="note" role="status" hidden></p>
 </main>
-<nav><button data-go="me">پروفایل</button><button data-go="guide">راهنما</button><button data-go="new" class="on">ثبت تبلیغ</button><button data-go="ads">تبلیغات من</button></nav>
+<nav><button data-go="me"><i>🪪</i>حساب من</button><button data-go="guide"><i>🧭</i>راهنما</button><button data-go="new" class="on"><i>✍️</i>تبلیغ تازه</button><button data-go="ads"><i>📬</i>کمپین‌ها</button></nav>
 <script>
 const $=i=>document.getElementById(i),all=s=>document.querySelectorAll(s),fa=n=>n.toLocaleString('fa-IR');
-let bal=0,cpm=2,timer,count=0;
+let bal=0,cpm=1000,timer,count=0;
 const say=m=>{$('note').textContent=m;$('note').hidden=false;$('note').style.cssText='position:fixed;bottom:90px;left:14px;right:14px;max-width:430px;margin:auto';clearTimeout(timer);timer=setTimeout(()=>$('note').hidden=true,3000)};
 const goals={'کانال‌ها':['کانال‌های هدف','مشاهده کانال'],'ربات‌ها':['ربات‌های هدف','باز کردن ربات'],'جستجو':['کلمات جستجو','مشاهده'],'کاربران':['موقعیت و علاقه‌مندی کاربران','مشاهده']};
 let goal='کانال‌ها';
@@ -698,8 +705,8 @@ document.onclick=e=>{
  if(g==='freq')pick(g,b);
  if(b.dataset.p){$('b').value=bal*b.dataset.p||'';pick('pct',b)}
  if(b.id==='dl')$('daily').hidden=!$('daily').hidden;
- if(b.id==='plus')cpm+=.5;
- if(b.id==='minus')cpm=Math.max(1,cpm-.5);
+ if(b.id==='plus')cpm+=100;
+ if(b.id==='minus')cpm=Math.max(1000,cpm-100);
  if(b.id==='top')bal+=20;
  if(b.id==='ai')$('x').value=($('t').value||'کانال ما')+'؛ هر روز مطالب تازه و کاربردی. همین الان یه سر بزن!';
  if(b.id==='theme'){const r=document.documentElement,d=r.dataset.theme?r.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches;r.dataset.theme=d?'light':'dark'}
