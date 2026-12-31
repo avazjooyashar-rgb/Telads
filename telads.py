@@ -210,6 +210,7 @@ def panel(_=Depends(admin)):
     return {"count": count, "total": total,
             "users": rows("select id,name,balance from users order by rowid desc limit 50"),
             "requests": rows("select id,user_id,amount,toman from requests where status='pending' order by id limit 30"),
+            "ads": rows("select id,info,budget from ads where status='pending' order by id limit 20"),
             "channels": rows("select id,title,username from channels order by id"),
             "admins": [r[0] for r in rows("select id from admins")],
             "settings": {k: get_token(k) for k in KEYS}}
@@ -282,6 +283,69 @@ async def tell(rid, uid, amount, done):
         await BOT.send_message(uid, f"درخواست شارژ #{rid} ({amount:g} اعتبار): {done}")
     except Exception:
         pass
+
+db.execute("create table if not exists ads(id integer primary key, user_id integer, title text, info text, budget real, status text default 'pending', at integer)")
+
+class Ad(BaseModel):
+    title: str
+    text: str
+    link: str
+    budget: float
+    details: str = ""
+
+def ad_text(aid):
+    uid, info, budget = db.execute("select user_id,info,budget from ads where id=?", (aid,)).fetchone()
+    return f"📣 تبلیغ #{aid}\nکاربر: {uid}\nبودجه: {budget:g} اعتبار\n\n{info}"
+
+@api.post("/api/ads")
+async def new_ad(d: Ad, u=Depends(user)):
+    title, text, link = d.title.strip(), d.text.strip(), d.link.strip()
+    if not (0 < len(title) <= 32 and 0 < len(text) <= 160 and link.startswith("https://t.me/") and len(link) <= 200):
+        raise HTTPException(400, "عنوان، متن و لینک t.me رو درست وارد کن")
+    if not (math.isfinite(d.budget) and d.budget >= 1):
+        raise HTTPException(400, "بودجه درست نیست")
+    me(u)
+    if not db.execute("update users set balance=balance-? where id=? and balance>=?", (d.budget, u["id"], d.budget)).rowcount:
+        raise HTTPException(400, "موجودی کافی نیست")
+    info = f"عنوان: {title}\nمتن: {text}\nلینک: {link}\n{d.details[:1500]}"
+    aid = db.execute("insert into ads(user_id,title,info,budget,at) values(?,?,?,?,?)",
+                     (u["id"], title, info, d.budget, int(time.time()))).lastrowid
+    db.execute("insert into ledger values(?,?,?,?)", (int(time.time()), u["id"], u["id"], -d.budget))
+    db.commit()
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ تأیید", callback_data=f"ad:ok:{aid}"),
+        InlineKeyboardButton(text="❌ رد و برگشت اعتبار", callback_data=f"ad:no:{aid}")]])
+    for a in admin_ids():
+        try:
+            await BOT.send_message(a, ad_text(aid), reply_markup=kb)
+        except Exception:
+            pass
+    return {"ok": True}
+
+@api.get("/api/ads")
+def my_ads(u=Depends(user)):
+    return db.execute("select title,budget,status from ads where user_id=? order by id desc limit 20", (u["id"],)).fetchall()
+
+async def settle_ad(aid, ok, by):
+    if not db.execute("update ads set status=? where id=? and status='pending'", ("ok" if ok else "no", aid)).rowcount:
+        return None
+    uid, budget = db.execute("select user_id,budget from ads where id=?", (aid,)).fetchone()
+    if not ok:
+        db.execute("update users set balance=balance+? where id=?", (budget, uid))
+        db.execute("insert into ledger values(?,?,?,?)", (int(time.time()), by, uid, budget))
+    db.commit()
+    done = "✅ تأیید شد" if ok else "❌ رد شد و اعتبار برگشت"
+    try:
+        await BOT.send_message(uid, f"تبلیغ #{aid}: {done}")
+    except Exception:
+        pass
+    return done
+
+@api.post("/api/admin/ad")
+async def decide_ad(d: Decision, a=Depends(admin)):
+    if not await settle_ad(d.id, d.ok, a["id"]):
+        raise HTTPException(400, "قبلاً بررسی شده")
+    return {"ok": True}
 
 class Charge(BaseModel):
     id: int
@@ -412,6 +476,13 @@ async def on_button(c: CallbackQuery):
         return await c.answer("دسترسی نداری", show_alert=True)
     if uid != ADMIN and data in ("m:team", "set:addadmin", "set:deladmin", "set:card", "set:holder"):
         return await c.answer("فقط سوپر ادمین", show_alert=True)
+    if data.startswith("ad:"):
+        _, verdict, aid = data.split(":")
+        done = await settle_ad(int(aid), verdict == "ok", uid)
+        if not done:
+            return await c.answer("قبلاً بررسی شده.", show_alert=True)
+        await c.answer(done)
+        return await c.message.edit_text(f"{ad_text(int(aid))}\n\n{done}")
     if data.startswith("pay:"):
         _, verdict, rid = data.split(":")
         return await decide(c, verdict, int(rid))
@@ -529,19 +600,31 @@ h1,h2,b{font-weight:700}
 .line{display:flex;gap:12px;align-items:center;width:100%;text-align:start;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:14px 4px;color:inherit;text-decoration:none}
 details.line{display:block}details summary{display:flex;gap:12px;align-items:center;cursor:pointer;list-style:none;font-weight:700}details summary::-webkit-details-marker{display:none}details summary::after{content:'‹';margin-inline-start:auto;font-size:22px}details[open] summary::after{transform:rotate(-90deg)}details p{color:var(--mute);margin-top:10px}
 .empty{text-align:center}.hero{font-size:76px;line-height:1.4}.three{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0}.three span{border:1px solid var(--line);border-radius:18px;padding:10px 4px;font-size:12px}.soft{display:block;margin:10px auto 0}
+.pass{background:linear-gradient(135deg,#241c6b,#5b4bff 60%,#b847c4);color:#fff;border-radius:26px;padding:20px;margin-top:14px}.pass small{color:#ffffffb8}.pass .big{font-size:34px;font-weight:900;display:block}.pass button{background:#fff;color:#241c6b;border:0;font-weight:700}
+.pass .tag{border-color:#fff5}
+.acts{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:14px;text-align:center}.acts button{border:0;background:none;padding:4px 0;font-size:12px}.acts i{font-style:normal;display:grid;place-items:center;width:54px;height:54px;margin:0 auto 4px;border-radius:50%;background:var(--card);border:1px solid var(--line);font-size:22px}
+.step h2::before{content:attr(data-n);display:inline-grid;place-items:center;width:28px;height:28px;border-radius:9px;background:var(--main);color:#fff;margin-inline-end:8px;font-size:14px}
+.amt{font-size:30px;font-weight:900;text-align:center}
+.hist{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}.chip{border-radius:10px;padding:0 10px;font-size:12px;background:#f59e0b26}.chip.ok{background:#10b98126}.chip.no{background:#ef444426}
+nav button i{display:block;font-style:normal;font-size:20px}nav button.on i{transform:scale(1.15)}
+.orbit{position:relative;width:220px;height:130px;margin:10px auto 0}.orbit b{position:absolute;left:60px;top:15px;width:100px;height:100px;border-radius:32px;background:linear-gradient(135deg,#5b4bff,#b847c4);display:grid;place-items:center;font-size:44px;transform:rotate(-8deg)}
+.orbit i{position:absolute;font-style:normal;width:38px;height:38px;border-radius:14px;background:var(--card);border:1px solid var(--line);display:grid;place-items:center}.orbit i:nth-of-type(1){left:6px;top:10px}.orbit i:nth-of-type(2){right:6px;top:4px}.orbit i:nth-of-type(3){left:22px;bottom:2px}.orbit i:nth-of-type(4){right:16px;bottom:8px}
+#goal button{padding:10px 2px;font-size:12px}#goal button::before{content:attr(data-i);display:block;font-size:26px}
+#ava{appearance:none;width:46px;height:26px;border-radius:20px;background:var(--line);position:relative}#ava::after{content:'';position:absolute;top:3px;right:3px;width:20px;height:20px;border-radius:50%;background:#fff}#ava:checked{background:var(--main)}#ava:checked::after{right:23px}
+.ad{white-space:pre-wrap;overflow-wrap:anywhere}
 </style></head><body>
 <main>
-<header><button id="bal"></button><button id="theme">تم روشن / تاریک</button></header>
+<header><button id="bal" data-go="wallet"></button><button id="theme">تم روشن / تاریک</button></header>
 
 <section id="new">
-<h1>ایجاد تبلیغ جدید</h1>
-<div class="card" id="low">موجودی کافی نیست. <button data-go="me">شارژ حساب</button></div>
-<div class="card"><h2>هدف تبلیغ<button data-h="تبلیغت کجا دیده بشه.">؟</button></h2><div class="g g2" id="goal"><button class="on">کانال‌ها</button><button>ربات‌ها</button><button>جستجو</button><button>کاربران</button></div></div>
+<div class="orbit"><b>📣</b><i>❤️</i><i>👁</i><i>⭐</i><i>🎯</i></div><h1>ایجاد تبلیغ جدید</h1>
+<div class="card" id="low">موجودی کافی نیست. <button data-go="wallet">شارژ حساب</button></div>
+<div class="card"><h2>هدف تبلیغ<button data-h="تبلیغت کجا دیده بشه.">؟</button></h2><div class="g" id="goal"><button class="on" data-i="📢">کانال‌ها</button><button data-i="🤖">ربات‌ها</button><button data-i="🔎">جستجو</button><button data-i="👥">کاربران</button></div></div>
 <div class="card"><h2>عنوان تبلیغ<button data-h="اسم کوتاه تبلیغ.">؟</button></h2><input class="f" id="t" maxlength="32" placeholder="عنوان را وارد کن"></div>
 <div class="card"><h2>متن تبلیغ<button data-h="حداکثر ۱۶۰ حرف.">؟</button></h2><button id="ai">پیشنهاد متن آماده</button><textarea class="f" id="x" rows="4" maxlength="160" placeholder="متن تبلیغ"></textarea><small id="n"></small></div>
 <div class="card"><h2>آدرس تبلیغ<button data-h="لینک کانال یا رباتت.">؟</button></h2><input class="f" id="l" dir="ltr" placeholder="https://t.me/..."><label class="opt"><input type="checkbox" id="ava">نمایش عکس پروفایل در تبلیغ</label></div>
-<div class="card"><h2>عکس یا ویدیو<button data-h="اختیاریه.">؟</button></h2><label class="up">آپلود عکس یا ویدیو<input type="file" id="file" accept="image/*,video/*" hidden></label><small id="fname"></small></div>
-<div class="card"><h2>وضعیت اولیه<button data-h="بعد از تأیید تلگرام چی بشه.">؟</button></h2><label class="opt"><input type="radio" name="st" value="فعال" checked>فعال بشه</label><label class="opt"><input type="radio" name="st" value="متوقف">متوقف بمونه</label></div>
+<div class="card" hidden><h2>عکس یا ویدیو<button data-h="اختیاریه.">؟</button></h2><label class="up">آپلود عکس یا ویدیو<input type="file" id="file" accept="image/*,video/*" hidden></label><small id="fname"></small></div>
+<div class="card"><h2>وضعیت اولیه<button data-h="بعد از تأیید تلگرام چی بشه.">؟</button></h2><label class="opt"><input type="radio" name="st" value="فعال" checked><span>فعال بشه<small>بعد از تأیید نمایش داده می‌شه</small></span></label><label class="opt"><input type="radio" name="st" value="متوقف"><span>متوقف بمونه<small>تا خودت بخوای اجرا نمی‌شه</small></span></label></div>
 <div class="card"><h2>بازدید روزانه هر کاربر<button data-h="هر نفر روزی چند بار ببینه.">؟</button></h2><div class="g" id="freq"><button class="on">۱</button><button>۲</button><button>۳</button><button>۴</button></div></div>
 <div class="card"><h2>پیش‌نمایش</h2><div class="msg"><small>تبلیغ</small><b id="pt"></b><div id="px"></div><img id="media" alt="" hidden><div class="go" id="pg"></div></div></div>
 <div class="card"><h2 id="tl"></h2><textarea class="f" id="inc" rows="3" dir="auto"></textarea></div>
@@ -557,12 +640,10 @@ details.line{display:block}details summary{display:flex;gap:12px;align-items:cen
 <section id="ads" hidden><div class="row" style="margin-top:14px"><span class="tag">📣 تبلیغات</span><span class="tag" style="color:#0f9f6e">● آماده برای شروع</span></div><div id="list"><div class="card empty"><div class="hero">📢</div><h2>هنوز تبلیغی ثبت نکردی</h2><p class="mute">اولین کمپینت رو بساز و پیامت رو به کاربرای تلگرام نشون بده.</p><div class="three"><span>🎯<br>هدفمندی دقیق</span><span>✅<br>بررسی تلگرام</span><span>📊<br>پیگیری وضعیت</span></div><button class="cta" data-go="new">🚀 ایجاد تبلیغ</button><button class="soft" data-go="me" data-s="calc">✨ بودجه‌ت چند بازدید می‌ده؟</button><button class="soft" data-go="me" data-s="tpl">📚 قالب‌های تبلیغ</button></div></div></section>
 <section id="guide" hidden><h2 style="margin-top:18px">📖 راهنما</h2><div class="card"><details class="line"><summary><i style="--c:#0ea5e9">＋</i>راهنمای ثبت تبلیغ</summary><p>هدف رو انتخاب کن، عنوان و متن و لینک رو بنویس، بودجه و CPM رو تعیین کن، قوانین رو تأیید کن و ثبت کن.</p></details><details class="line"><summary><i style="--c:#10b981">▣</i>راهنمای شارژ حساب</summary><p>از پروفایل «شارژ حساب» رو بزن. مبلغ رو کارت به کارت کن، عکس رسید رو بفرست و منتظر تأیید بمون.</p></details><details class="line"><summary><i style="--c:#7c6cff">⋲</i>راهنمای دعوت دیگران</summary><p>لینک دعوتت توی پروفایله. لینک فعلی نمونه‌ست و پاداشش بعد از وصل شدن ربات فعال می‌شه.</p></details><details class="line"><summary><i style="--c:#f59e0b">⛨</i>راهنمای خطاها</summary><p>«موجودی کافی نیست»: حساب رو شارژ کن یا بودجه رو کم کن. «لینک ناقص»: آدرس باید با https://t.me/ شروع بشه.</p></details></div></section>
 <section id="me" hidden>
-<div class="card"><div class="who"><div class="ava">ت</div><div><h2 id="uname">کاربر تل‌ادز</h2><span class="tag">ID: 123456789</span><span class="tag">● فعال</span></div></div><div class="row wal"><div><small>موجودی حساب تبلیغات</small><b id="pbal"></b></div><button class="cta" data-s="charge">+ شارژ حساب</button></div></div>
-<div class="two"><div class="card"><b>۰</b><small>کاربران دعوت‌شده</small></div><div class="card"><b>۰ اعتبار</b><small>پاداش دعوت</small></div></div>
-<h2 style="margin-top:18px">تبلیغات</h2>
-<div class="two"><button class="tile" data-s="charge"><i style="--c:#0ea5e9">＋</i><b>شارژ حساب</b><small>خرید اعتبار</small></button><button class="tile" data-s="send"><i style="--c:#7c6cff">⇄</i><b>انتقال اعتبار</b><small>به کاربران دیگه</small></button><button class="tile" data-s="tpl"><i style="--c:#f59e0b">❖</i><b>قالب‌های تبلیغ</b><small>متن‌های آماده</small></button><button class="tile" data-s="invite"><i style="--c:#10b981">⋲</i><b>دعوت دوستان</b><small>اعتبار هدیه بگیر</small></button></div>
+<div class="pass"><div class="who"><div class="ava">ت</div><div><h2 id="uname">کاربر تل‌ادز</h2><span class="tag">ID: 123456789</span></div></div>
+<div class="row" style="margin-top:18px"><div><small>موجودی تبلیغاتی</small><span class="big" id="pbal"></span></div><button data-go="wallet">＋ شارژ</button></div></div>
+<div class="acts"><button data-go="wallet"><i>💳</i>شارژ</button><button data-s="send"><i>🔁</i>انتقال</button><button data-s="tpl"><i>🧩</i>قالب‌ها</button><button data-s="invite"><i>🎁</i>دعوت</button></div>
 <div class="card" id="sheet" hidden>
-<div data-p2="charge"><h2>شارژ آزمایشی</h2><small>پول واقعی نمی‌گیره.</small><button class="cta" id="top">افزودن ۲۰ اعتبار</button></div>
 <div data-p2="send"><h2>انتقال اعتبار</h2><input class="f" id="to" inputmode="numeric" placeholder="آیدی عددی گیرنده"><input class="f" id="amt" type="number" placeholder="مقدار"><button class="cta" id="give">انتقال</button></div>
 <div data-p2="tpl"><h2>قالب‌ها</h2><button class="f tpl">تخفیف ویژه‌ی این هفته رو از دست نده!</button><button class="f tpl">هر روز یه نکته‌ی کاربردی، همین‌جا.</button></div>
 <div data-p2="invite"><h2>لینک دعوت (نمونه)</h2><input class="f" dir="ltr" readonly value="https://t.me/YourBot?start=ref123"></div>
@@ -572,9 +653,16 @@ details.line{display:block}details summary{display:flex;gap:12px;align-items:cen
 <h2 style="margin-top:18px">پروفایل</h2>
 <div class="card"><button class="line" data-s="edit"><i style="--c:#7c6cff">☺</i><span><b>ویرایش پروفایل</b><small>اسم و ایمیل</small></span></button><button class="line" data-s="calc"><i style="--c:#0ea5e9">✦</i><span><b>بودجه‌ت چند بازدید می‌ده؟</b><small>محاسبه‌گر</small></span></button><button class="line" data-h="آیدی پشتیبانی هنوز تنظیم نشده."><i style="--c:#10b981">☎</i><span><b>پشتیبانی آنلاین</b><small>ارتباط با ما</small></span></button><a class="line" href="https://ads.telegram.org/tos" target="_blank" rel="noopener"><i style="--c:#f59e0b">⛨</i><span><b>شرایط استفاده</b><small>Telegram Ad Platform Terms</small></span></a></div>
 </section>
+<section id="wallet" hidden>
+<div class="pass"><small>کیف پول تل‌ادز</small><span class="big" id="wbal">۰ اعتبار</span></div>
+<div class="card step"><h2 data-n="۱">چقدر شارژ کنم؟</h2><input class="f amt" id="wamt" type="number" inputmode="numeric"><small id="wmin"></small><div class="g" id="wpre"></div></div>
+<div class="card step"><h2 data-n="۲">کارت به کارت کن</h2><small>مبلغ واریز</small><div class="amt" id="wprice"></div><div class="msg"><b dir="ltr" id="wcard"></b><small id="wholder"></small><button id="wcopy">کپی شماره کارت</button></div></div>
+<div class="card step"><h2 data-n="۳">عکس رسید رو بفرست</h2><label class="up"><span id="wlabel">📎 انتخاب عکس رسید</span><input type="file" id="wfile" accept="image/jpeg,image/png" hidden></label><button class="cta" id="wsend">ارسال رسید</button></div>
+<div class="card"><h2>شارژهای اخیر</h2><div id="whist"><small>هنوز شارژی نداری.</small></div></div>
+</section>
 <p class="card" id="note" role="status" hidden></p>
 </main>
-<nav><button data-go="me">پروفایل</button><button data-go="guide">راهنما</button><button data-go="new" class="on">ثبت تبلیغ</button><button data-go="ads">تبلیغات من</button></nav>
+<nav><button data-go="me"><i>👤</i>پروفایل</button><button data-go="guide"><i>📖</i>راهنما</button><button data-go="new" class="on"><i>🚀</i>ثبت تبلیغ</button><button data-go="ads"><i>📣</i>تبلیغات من</button></nav>
 <script>
 const $=i=>document.getElementById(i),all=s=>document.querySelectorAll(s),fa=n=>n.toLocaleString('fa-IR');
 let bal=0,cpm=2,timer,count=0;
@@ -590,7 +678,7 @@ function draw(){
  $('cv').textContent=fa(cpm)+' اعتبار';
  $('views').textContent='تخمین: '+fa(Math.round((+$('b').value||0)/cpm*1000))+' بازدید';
  $('bal').textContent='موجودی: '+fa(bal);$('low').hidden=bal>0;
- $('pbal').textContent=fa(bal)+' اعتبار';
+ $('pbal').textContent=$('wbal').textContent=fa(bal)+' اعتبار';
  $('calc').textContent='حدود '+fa(Math.round((+$('coins').value||0)/cpm*1000))+' بازدید با CPM '+fa(cpm);
  $('uname').textContent=$('newname').value.trim()||'کاربر تل‌ادز';
 }
@@ -598,7 +686,7 @@ function pick(id,b){all('#'+id+' button').forEach(x=>x.classList.toggle('on',x==
 document.onclick=e=>{
  const b=e.target.closest('button');if(!b)return;
  if(b.dataset.h)say(b.dataset.h);
- if(b.dataset.go){['new','ads','guide','me','adm'].filter(i=>$(i)).forEach(i=>$(i).hidden=i!==b.dataset.go);all('nav button').forEach(x=>x.classList.toggle('on',x.dataset.go===b.dataset.go));scrollTo(0,0)}
+ if(b.dataset.go){['new','ads','guide','me','wallet','adm'].filter(i=>$(i)).forEach(i=>$(i).hidden=i!==b.dataset.go);all('nav button').forEach(x=>x.classList.toggle('on',x.dataset.go===b.dataset.go));scrollTo(0,0)}
  const g=b.parentElement.id;
  if(g==='goal'){goal=b.textContent;pick(g,b)}
  if(g==='freq')pick(g,b);
@@ -608,14 +696,6 @@ document.onclick=e=>{
  if(b.id==='top')bal+=20;
  if(b.id==='ai')$('x').value=($('t').value||'کانال ما')+'؛ هر روز مطالب تازه و کاربردی. همین الان یه سر بزن!';
  if(b.id==='theme'){const r=document.documentElement,d=r.dataset.theme?r.dataset.theme==='dark':matchMedia('(prefers-color-scheme:dark)').matches;r.dataset.theme=d?'light':'dark'}
- if(b.id==='send'){
-  const v=+$('b').value;
-  if(!$('t').value.trim()||!$('x').value.trim()||!$('l').value.startsWith('https://t.me/'))say('عنوان، متن و لینک t.me رو کامل کن.');
-  else if(!(v>=1))say('بودجه رو وارد کن.');
-  else if(v>bal)say('موجودی کافی نیست.');
-  else if(!$('ok').checked)say('اول قوانین رو تأیید کن.');
-  else{bal-=v;if(!count++)$('list').textContent='';const d=document.createElement('div');d.className='card';d.textContent=$('t').value+' | '+goal+' | بودجه '+fa(v)+' | در انتظار بررسی | بعد از تأیید: '+document.querySelector('[name=st]:checked').value;$('list').prepend(d);say('تبلیغ ثبت شد.')}
- }
  draw();
 };
 document.oninput=draw;
@@ -647,29 +727,31 @@ APP_JS = r'''(async () => {
   q('#newname').value = me.name;
   q('.who .tag').textContent = 'ID: ' + me.id;
   bal = me.balance; draw();
-  const box = q('[data-p2=charge]');
-  box.innerHTML = `<h2>شارژ کیف پول</h2><input class="f" type="number" inputmode="numeric" placeholder="تعداد اعتبار"><small></small>
-    <div class="g"></div><div class="msg" style="margin-top:12px"><small>مبلغ واریز</small><b></b><small>کارت به کارت به</small><b dir="ltr"></b><small></small><button>کپی شماره کارت</button></div>
-    <label class="up" style="margin-top:12px"><span>📎 انتخاب عکس رسید</span><input type="file" accept="image/jpeg,image/png" hidden></label>
-    <button class="cta">ارسال رسید</button><h2 style="margin-top:16px">شارژهای اخیر</h2><div></div>`;
-  const amt = box.querySelector('[type=number]'), file = box.querySelector('[type=file]'), presets = box.querySelector('.g'),
-    [price, cardNo] = box.querySelectorAll('.msg b'), holder = box.querySelectorAll('.msg small')[2], copy = box.querySelector('.msg button'),
-    send = box.querySelector('.cta'), hist = box.lastElementChild, label = box.querySelector('.up span');
+  const [amt, file, send] = ['#wamt', '#wfile', '#wsend'].map(q);
   const ready = me.card && me.rate > 0, min = me.minpay || 1;
-  cardNo.textContent = me.card || 'پرداخت هنوز فعال نشده'; holder.textContent = me.holder; send.disabled = !ready;
-  const show = () => price.textContent = ready && +amt.value > 0 ? Math.round(me.rate * amt.value).toLocaleString('fa-IR') + ' تومان' : 'تعداد اعتبار رو وارد کن';
-  for (const k of [1, 5, 10, 30]) {
-    const b = presets.appendChild(Object.assign(document.createElement('button'), {textContent: (min * k).toLocaleString('fa-IR')}));
+  q('#wcard').textContent = me.card || 'پرداخت هنوز فعال نشده'; q('#wholder').textContent = me.holder;
+  q('#wmin').textContent = 'حداقل: ' + min.toLocaleString('fa-IR') + ' اعتبار'; send.disabled = !ready;
+  const presets = [1, 5, 10, 30].map(k => {
+    const b = q('#wpre').appendChild(Object.assign(document.createElement('button'), {textContent: (min * k).toLocaleString('fa-IR')}));
     b.onclick = () => { amt.value = min * k; show(); };
-  }
+    return [b, min * k];
+  });
+  const show = () => {
+    q('#wprice').textContent = ready && +amt.value > 0 ? Math.round(me.rate * amt.value).toLocaleString('fa-IR') + ' تومان' : '—';
+    for (const [b, v] of presets) b.classList.toggle('on', +amt.value === v);
+  };
   amt.value = min; amt.oninput = show; show();
-  copy.onclick = () => navigator.clipboard.writeText(me.card).then(() => say('کپی شد.'), () => say('کپی نشد؛ دستی کپی کن.'));
-  file.onchange = () => label.textContent = file.files[0] ? '✅ ' + file.files[0].name : '📎 انتخاب عکس رسید';
+  q('#wcopy').onclick = () => navigator.clipboard.writeText(me.card).then(() => say('کپی شد.'), () => say('کپی نشد؛ دستی کپی کن.'));
+  file.onchange = () => q('#wlabel').textContent = file.files[0] ? '✅ ' + file.files[0].name : '📎 انتخاب عکس رسید';
   const history = async () => {
-    const rows = await call('/api/history');
-    hist.textContent = rows.length ? '' : 'هنوز شارژی نداری.';
-    for (const [amount, toman, status, at] of rows)
-      hist.appendChild(document.createElement('div')).textContent = `${(toman || 0).toLocaleString('fa-IR')} تومان | ${new Date(at * 1000).toLocaleDateString('fa-IR')} | ${{ok: '✅ تأیید شده', no: '❌ رد شده', pending: '⏳ در انتظار'}[status]}`;
+    const rows = await call('/api/history'), hist = q('#whist');
+    if (rows.length) hist.textContent = '';
+    for (const [amount, toman, status, at] of rows) {
+      const row = hist.appendChild(Object.assign(document.createElement('div'), {className: 'hist'}));
+      for (const [text, cls] of [[(toman || 0).toLocaleString('fa-IR') + ' تومان', ''], [new Date(at * 1000).toLocaleDateString('fa-IR'), 'mute'],
+          [{ok: 'تأیید شد', no: 'رد شد', pending: 'در انتظار'}[status], 'chip ' + status]])
+        row.appendChild(Object.assign(document.createElement('span'), {textContent: text, className: cls}));
+    }
   };
   send.onclick = async () => {
     const f = file.files[0];
@@ -684,6 +766,34 @@ APP_JS = r'''(async () => {
     send.disabled = false;
   };
   history().catch(() => {});
+  const loadAds = async () => {
+    const [rows, m] = await Promise.all([call('/api/ads'), call('/api/me')]);
+    bal = m.balance; draw();
+    if (!rows.length) return;
+    const list = q('#list'); list.textContent = '';
+    for (const [title, budget, status] of rows) {
+      const c = list.appendChild(Object.assign(document.createElement('div'), {className: 'card row'}));
+      c.appendChild(Object.assign(document.createElement('b'), {textContent: title + ' | ' + budget.toLocaleString('fa-IR') + ' اعتبار'}));
+      c.appendChild(Object.assign(document.createElement('span'), {className: 'chip ' + status, textContent: {ok: 'تأیید شد', no: 'رد شد', pending: 'در انتظار'}[status]}));
+    }
+  };
+  q('nav [data-go=ads]').addEventListener('click', () => loadAds().catch(e => say(e.message)));
+  loadAds().catch(() => {});
+  q('#send').onclick = async () => {
+    if (!q('#ok').checked) return say('اول قوانین رو تأیید کن.');
+    const picks = [...document.querySelectorAll('#new select, #new textarea:not(#x), #new input[type=number]:not(#b)')]
+      .map(e => [e.closest('.card').querySelector('h2').firstChild.textContent + (e.type === 'number' ? ' (محدودیت روزانه)' : ''), e.value.trim()])
+      .filter(([, v]) => v && !v.startsWith('همه') && !v.startsWith('انتخاب'));
+    picks.unshift(['هدف', goal], ['CPM', cpm], ['بازدید روزانه', q('#freq .on').textContent],
+      ['وضعیت', q('[name=st]:checked').value], ['عکس پروفایل', q('#ava').checked ? 'بله' : 'خیر']);
+    q('#send').disabled = true;
+    try {
+      await call('/api/ads', {title: q('#t').value, text: q('#x').value, link: q('#l').value, budget: +q('#b').value, details: picks.map(([k, v]) => k + ': ' + v).join('\n')});
+      for (const id of ['#t', '#x', '#l', '#b']) q(id).value = '';
+      q('#ok').checked = false; say('تبلیغ ثبت شد.'); q('nav [data-go=ads]').click();
+    } catch (e) { say(e.message); }
+    q('#send').disabled = false;
+  };
   if (me.support) {
     const b = q('#me .line[data-h]');
     b.removeAttribute('data-h');
@@ -711,6 +821,15 @@ APP_JS = r'''(async () => {
     button(c, 'ذخیره', async () => { for (const [key, i] of inputs) await call('/api/admin/set', {key, value: i.value}); });
   };
   const pages = {
+    ads: ['📣 تبلیغ‌ها', () => {
+      if (!d.ads.length) card().textContent = 'تبلیغ تازه‌ای نیست.';
+      for (const [id, info, budget] of d.ads) {
+        const c = card(`#${id} | ${budget} اعتبار`);
+        el('div', c, {className: 'ad', textContent: info});
+        button(c, '✅ تأیید', () => call('/api/admin/ad', {id, ok: true}));
+        button(c, '❌ رد و برگشت اعتبار', async () => { if (!await sure('تبلیغ رد بشه؟')) throw new Error('لغو شد.'); await call('/api/admin/ad', {id, ok: false}); });
+      }
+    }],
     req: ['🧾 درخواست‌ها', () => {
       if (!d.requests.length) card().textContent = 'درخواست تازه‌ای نیست.';
       for (const [id, user, amount, toman] of d.requests) {
@@ -724,7 +843,12 @@ APP_JS = r'''(async () => {
     }],
     pay: ['💳 پرداخت', () => {
       settings('کارت به کارت', [['card', 'شماره کارت'], ['holder', 'صاحب کارت']]);
-      settings('قیمت‌گذاری', [['rate', 'قیمت هر اعتبار (تومان)'], ['minpay', 'حداقل شارژ']]);
+      const rate = +d.settings.rate || 0, c = card('قیمت هر اعتبار');
+      el('div', c, {className: 'amt', textContent: rate.toLocaleString('fa-IR') + ' تومان'});
+      const g = el('div', c, {className: 'g'});
+      for (const [text, k] of [['−۵٪', .95], ['−۱٪', .99], ['+۱٪', 1.01], ['+۵٪', 1.05]])
+        el('button', g, {textContent: text, disabled: !rate, onclick: () => act(() => call('/api/admin/set', {key: 'rate', value: String(+(rate * k).toFixed(2))}))});
+      settings('قیمت دقیق و حداقل شارژ', [['rate', 'قیمت هر اعتبار (تومان)'], ['minpay', 'حداقل شارژ (اعتبار)']]);
     }],
     sup: ['💬 پشتیبانی', () => {
       settings('پشتیبانی ربات و مینی‌اپ', [['support', 'آیدی (بدون @)']]);
