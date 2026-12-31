@@ -191,7 +191,7 @@ async def save(t: Token, _=Depends(boss)):
             if t.kind == "bot":
                 r = await c.get(f"https://api.telegram.org/bot{value}/getMe")
             else:
-                r = await c.post("https://promoteapi.telegram.org/getCurrentAccount",
+                r = await c.post("https://promoteapi.telegram.org/getAdsList",
                                  headers={"Authorization": f"Bearer {value}"}, json={})
             data = r.json()
             ok = r.status_code == 200 and data.get("ok")
