@@ -95,7 +95,7 @@ async def pay(amount: float, u=Depends(user)):
     if not merchant or rate <= 0:
         raise HTTPException(400, "درگاه هنوز فعال نشده")
     if not (math.isfinite(amount) and 0 < amount <= 1_000_000) or amount < num("minpay"):
-        raise HTTPException(400, f"حداقل شارژ {num('minpay'):g} اعتباره")
+        raise HTTPException(400, f"حداقل شارژ {num('minpay'):.12g} سکهه")
     me(u)
     toman = round(amount * rate)
     r = await zibal("request", {"merchant": merchant, "amount": toman * 10, "callbackUrl": f"{URL}/pay/callback"})
@@ -145,7 +145,7 @@ async def receipt(id: int, a=Depends(admin)):
 
 def request_text(rid):
     uid, amount, toman = db.execute("select user_id,amount,toman from requests where id=?", (rid,)).fetchone()
-    return (f"🧾 درخواست شارژ #{rid}\nکاربر: {uid}\nمقدار: {amount:g} اعتبار\n"
+    return (f"🧾 درخواست شارژ #{rid}\nکاربر: {uid}\nمقدار: {amount:.12g} سکه\n"
             f"مبلغ: {toman or 0:,} تومان\n\nقبل از تأیید، واریز رو توی حسابت چک کن.")
 
 def request_buttons(rid):
@@ -284,7 +284,7 @@ def settle(rid, ok, by):
 
 async def tell(rid, uid, amount, done):
     try:
-        await BOT.send_message(uid, f"درخواست شارژ #{rid} ({amount:g} اعتبار): {done}")
+        await BOT.send_message(uid, f"درخواست شارژ #{rid} ({amount:.12g} سکه): {done}")
     except Exception:
         pass
 
@@ -299,7 +299,7 @@ class Ad(BaseModel):
 
 def ad_text(aid):
     uid, info, budget = db.execute("select user_id,info,budget from ads where id=?", (aid,)).fetchone()
-    return f"📣 تبلیغ #{aid}\nکاربر: {uid}\nبودجه: {budget:g} اعتبار\n\n{info}"
+    return f"📣 تبلیغ #{aid}\nکاربر: {uid}\nبودجه: {budget:.12g} سکه\n\n{info}"
 
 @api.post("/api/ads")
 async def new_ad(d: Ad, u=Depends(user)):
@@ -318,7 +318,7 @@ async def new_ad(d: Ad, u=Depends(user)):
     db.commit()
     kb = InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="✅ تأیید", callback_data=f"ad:ok:{aid}"),
-        InlineKeyboardButton(text="❌ رد و برگشت اعتبار", callback_data=f"ad:no:{aid}")]])
+        InlineKeyboardButton(text="❌ رد و برگشت سکه", callback_data=f"ad:no:{aid}")]])
     for a in admin_ids():
         try:
             await BOT.send_message(a, ad_text(aid), reply_markup=kb)
@@ -338,7 +338,7 @@ async def settle_ad(aid, ok, by):
         db.execute("update users set balance=balance+? where id=?", (budget, uid))
         db.execute("insert into ledger values(?,?,?,?)", (int(time.time()), by, uid, budget))
     db.commit()
-    done = "✅ تأیید شد" if ok else "❌ رد شد و اعتبار برگشت"
+    done = "✅ تأیید شد" if ok else "❌ رد شد و سکه برگشت"
     try:
         await BOT.send_message(uid, f"تبلیغ #{aid}: {done}")
     except Exception:
@@ -445,15 +445,15 @@ def section(name, uid):
     if name == "money":
         show = lambda k: get_token(k) or "خالی"
         return (f"💳 درگاه زیبال\n\nمرچنت: {'ثبت شده' if get_token('merchant') else 'خالی'}\n"
-                f"حداقل شارژ: {num('minpay'):g}\nقیمت هر اعتبار (تومان): {num('rate'):g}",
+                f"حداقل شارژ: {num('minpay'):.12g}\nقیمت هر ۱۰۰۰ سکه: {num('rate') * 1000:,.0f} تومان",
                 menu([btn("مرچنت کد", "set:merchant")],
-                     [btn("حداقل شارژ", "set:minpay"), btn("قیمت اعتبار", "set:rate")]))
+                     [btn("حداقل شارژ", "set:minpay"), btn("قیمت ۱۰۰۰ سکه", "set:rate")]))
     if name == "req":
-        rows = [[btn(f"#{i} | {a:g} | {u}", f"req:{i}")] for i, u, a in db.execute(
+        rows = [[btn(f"#{i} | {a:.12g} | {u}", f"req:{i}")] for i, u, a in db.execute(
             "select id,user_id,amount from requests where status='pending' order by id limit 10")]
         return ("🧾 درخواست‌های در انتظار" if rows else "درخواست تازه‌ای نیست."), menu(*rows)
     if name == "users":
-        lines = "\n".join(f"{i} | {n} | {b:g}" for i, n, b in db.execute(
+        lines = "\n".join(f"{i} | {n} | {b:.12g}" for i, n, b in db.execute(
             "select id,name,balance from users order by rowid desc limit 20"))
         return "👤 آخرین کاربرها (آیدی | اسم | موجودی)\n" + lines, menu([btn("➕ شارژ / کسر دستی", "set:charge")])
     if name == "text":
@@ -467,7 +467,7 @@ def section(name, uid):
 HINTS = {"merchant": "مرچنت کد زیبال رو بفرست. برای تست: zibal  (پاک کردن: -)", "chname": "اسم دکمه‌ی کانال رو بفرست.", "support": "آیدی پشتیبان رو بفرست. (برای پاک کردن: -)",
          "card": "شماره کارت رو بفرست. (پاک کردن: -)", "holder": "اسم صاحب کارت رو بفرست. (پاک کردن: -)",
          "wallet": "آدرس کیف پول و اسم شبکه رو بفرست. (پاک کردن: -)",
-         "minpay": "حداقل شارژ (عدد) رو بفرست.", "rate": "قیمت هر اعتبار به تومان (عدد) رو بفرست.", "welcome": "متن خوش‌آمد رو بفرست. (متن پیش‌فرض: -)",
+         "minpay": "حداقل شارژ (عدد) رو بفرست.", "rate": "قیمت هر ۱۰۰۰ سکه به تومان رو بفرست، مثلاً: 360000", "welcome": "متن خوش‌آمد رو بفرست. (متن پیش‌فرض: -)",
          "charge": "آیدی عددی و مقدار رو با فاصله بفرست:\n123456789 20",
          "addadmin": "آیدی عددی ادمین رو بفرست.", "deladmin": "آیدی عددی ادمین رو بفرست."}
 
@@ -533,7 +533,7 @@ async def on_value(m: Message):
         elif key in ("support", "card", "welcome", "holder", "merchant", "minpay", "rate"):
             value = "" if text == "-" else text[:1000]
             if key in ("minpay", "rate") and value not in ("", "-"):
-                value = f"{abs(float(value)):.12g}"
+                value = f"{abs(float(value)) / (1000 if key == 'rate' else 1):.12g}"
             set_token(key, clean_username(value) if key == "support" and value else value)
             back = {"support": "sup", "welcome": "text"}.get(key, "money")
         elif key == "charge":
@@ -651,13 +651,13 @@ nav button[data-go=adm]::before{content:'🛠';display:block;font-size:20px}
 </section>
 
 <section id="ads" hidden><div class="row" style="margin-top:14px"><span class="tag">📣 تبلیغات</span><span class="tag" style="color:#0f9f6e">● آماده برای شروع</span></div><div id="list"><div class="card empty"><div class="hero">📢</div><h2>هنوز تبلیغی ثبت نکردی</h2><p class="mute">اولین کمپینت رو بساز و پیامت رو به کاربرای تلگرام نشون بده.</p><div class="three"><span>🎯<br>هدفمندی دقیق</span><span>✅<br>بررسی تلگرام</span><span>📊<br>پیگیری وضعیت</span></div><button class="cta" data-go="new">🚀 ایجاد تبلیغ</button><button class="soft" data-go="me" data-s="calc">✨ بودجه‌ت چند بازدید می‌ده؟</button><button class="soft" data-go="me" data-s="tpl">📚 قالب‌های تبلیغ</button></div></div></section>
-<section id="guide" hidden><h2 style="margin-top:18px">📖 راهنما</h2><div class="card"><details class="line"><summary><i style="--c:#0ea5e9">＋</i>راهنمای ثبت تبلیغ</summary><p>هدف رو انتخاب کن، عنوان و متن و لینک رو بنویس، بودجه و CPM رو تعیین کن، قوانین رو تأیید کن و ثبت کن.</p></details><details class="line"><summary><i style="--c:#10b981">▣</i>راهنمای شارژ حساب</summary><p>از پروفایل «شارژ حساب» رو بزن. تعداد اعتبار رو انتخاب کن و از درگاه پرداخت کن. بعد از پرداخت موفق، حسابت خودکار شارژ می‌شه.</p></details><details class="line"><summary><i style="--c:#f97352">⋲</i>راهنمای دعوت دیگران</summary><p>لینک دعوتت توی پروفایله. لینک فعلی نمونه‌ست و پاداشش بعد از وصل شدن ربات فعال می‌شه.</p></details><details class="line"><summary><i style="--c:#f59e0b">⛨</i>راهنمای خطاها</summary><p>«موجودی کافی نیست»: حساب رو شارژ کن یا بودجه رو کم کن. «لینک ناقص»: آدرس باید با https://t.me/ شروع بشه.</p></details></div></section>
+<section id="guide" hidden><h2 style="margin-top:18px">📖 راهنما</h2><div class="card"><details class="line"><summary><i style="--c:#0ea5e9">＋</i>راهنمای ثبت تبلیغ</summary><p>هدف رو انتخاب کن، عنوان و متن و لینک رو بنویس، بودجه و CPM رو تعیین کن، قوانین رو تأیید کن و ثبت کن.</p></details><details class="line"><summary><i style="--c:#10b981">▣</i>راهنمای شارژ حساب</summary><p>از پروفایل «شارژ حساب» رو بزن. تعداد سکه رو انتخاب کن و از درگاه پرداخت کن. بعد از پرداخت موفق، حسابت خودکار شارژ می‌شه.</p></details><details class="line"><summary><i style="--c:#f97352">⋲</i>راهنمای دعوت دیگران</summary><p>لینک دعوتت توی پروفایله. لینک فعلی نمونه‌ست و پاداشش بعد از وصل شدن ربات فعال می‌شه.</p></details><details class="line"><summary><i style="--c:#f59e0b">⛨</i>راهنمای خطاها</summary><p>«موجودی کافی نیست»: حساب رو شارژ کن یا بودجه رو کم کن. «لینک ناقص»: آدرس باید با https://t.me/ شروع بشه.</p></details></div></section>
 <section id="me" hidden>
 <div class="pass"><div class="who"><div class="ava">ت</div><div><h2 id="uname">کاربر تل‌ادز</h2><span class="tag">ID: 123456789</span></div></div>
 <div class="row" style="margin-top:18px"><div><small>موجودی تبلیغاتی</small><span class="big" id="pbal"></span></div><button data-go="wallet">＋ شارژ</button></div></div>
-<div class="two"><button class="tile" data-go="wallet"><i style="--c:#0ea5e9">💎</i><b>شارژ حساب</b><small>خرید اعتبار</small></button><button class="tile" data-s="send"><i style="--c:#f97352">💸</i><b>انتقال اعتبار</b><small>به کاربران دیگه</small></button><button class="tile" data-s="tpl"><i style="--c:#f59e0b">📝</i><b>قالب‌های تبلیغ</b><small>متن‌های آماده</small></button><button class="tile" data-s="invite"><i style="--c:#10b981">🤝</i><b>دعوت دوستان</b><small>اعتبار هدیه بگیر</small></button></div>
+<div class="two"><button class="tile" data-go="wallet"><i style="--c:#0ea5e9">💎</i><b>شارژ حساب</b><small>خرید سکه</small></button><button class="tile" data-s="send"><i style="--c:#f97352">💸</i><b>انتقال سکه</b><small>به کاربران دیگه</small></button><button class="tile" data-s="tpl"><i style="--c:#f59e0b">📝</i><b>قالب‌های تبلیغ</b><small>متن‌های آماده</small></button><button class="tile" data-s="invite"><i style="--c:#10b981">🤝</i><b>دعوت دوستان</b><small>سکه هدیه بگیر</small></button></div>
 <div class="card" id="sheet" hidden>
-<div data-p2="send"><h2>انتقال اعتبار</h2><input class="f" id="to" inputmode="numeric" placeholder="آیدی عددی گیرنده"><input class="f" id="amt" type="number" placeholder="مقدار"><button class="cta" id="give">انتقال</button></div>
+<div data-p2="send"><h2>انتقال سکه</h2><input class="f" id="to" inputmode="numeric" placeholder="آیدی عددی گیرنده"><input class="f" id="amt" type="number" placeholder="مقدار"><button class="cta" id="give">انتقال</button></div>
 <div data-p2="tpl"><h2>قالب‌ها</h2><button class="f tpl">تخفیف ویژه‌ی این هفته رو از دست نده!</button><button class="f tpl">هر روز یه نکته‌ی کاربردی، همین‌جا.</button></div>
 <div data-p2="invite"><h2>لینک دعوت (نمونه)</h2><input class="f" dir="ltr" readonly value="https://t.me/YourBot?start=ref123"></div>
 <div data-p2="edit"><h2>ویرایش پروفایل</h2><input class="f" id="newname" maxlength="30" placeholder="اسم نمایشی"><input class="f" type="email" dir="ltr" placeholder="email"></div>
@@ -667,7 +667,7 @@ nav button[data-go=adm]::before{content:'🛠';display:block;font-size:20px}
 <div class="card"><button class="line" data-s="edit"><i style="--c:#f97352">☺</i><span><b>ویرایش پروفایل</b><small>اسم و ایمیل</small></span></button><button class="line" data-s="calc"><i style="--c:#0ea5e9">✦</i><span><b>بودجه‌ت چند بازدید می‌ده؟</b><small>محاسبه‌گر</small></span></button><button class="line" data-h="آیدی پشتیبانی هنوز تنظیم نشده."><i style="--c:#10b981">☎</i><span><b>پشتیبانی آنلاین</b><small>ارتباط با ما</small></span></button><a class="line" href="https://ads.telegram.org/tos" target="_blank" rel="noopener"><i style="--c:#f59e0b">⛨</i><span><b>شرایط استفاده</b><small>Telegram Ad Platform Terms</small></span></a></div>
 </section>
 <section id="wallet" hidden>
-<div class="pass"><small>کیف پول تل‌ادز</small><span class="big" id="wbal">۰ اعتبار</span></div>
+<div class="pass"><small>کیف پول تل‌ادز</small><span class="big" id="wbal">۰ سکه</span></div>
 <div class="card step"><h2 data-n="۱">چقدر شارژ کنم؟</h2><input class="f amt" id="wamt" type="number" inputmode="numeric"><small id="wmin"></small><div class="g" id="wpre"></div></div>
 <div class="card step"><h2 data-n="۲">روش پرداخت</h2><label class="opt method"><input type="radio" checked><span>پرداخت ریالی<small>درگاه زیبال</small></span><b id="wprice"></b></label></div>
 <button class="cta" id="wsend">ادامه و پرداخت</button>
@@ -688,10 +688,10 @@ function draw(){
  $('n').textContent=fa($('x').value.length)+' از ۱۶۰';
  $('tl').textContent=goals[goal][0];$('pg').textContent=goals[goal][1];
  $('inc').placeholder='هر خط یک مورد';
- $('cv').textContent=fa(cpm)+' اعتبار';
+ $('cv').textContent=fa(cpm)+' سکه';
  $('views').textContent='تخمین: '+fa(Math.round((+$('b').value||0)/cpm*1000))+' بازدید';
  $('bal').textContent='موجودی: '+fa(bal);$('low').hidden=bal>0;
- $('pbal').textContent=$('wbal').textContent=fa(bal)+' اعتبار';
+ $('pbal').textContent=$('wbal').textContent=fa(bal)+' سکه';
  $('calc').textContent='حدود '+fa(Math.round((+$('coins').value||0)/cpm*1000))+' بازدید با CPM '+fa(cpm);
  $('uname').textContent=$('newname').value.trim()||'کاربر تل‌ادز';
 }
@@ -743,17 +743,18 @@ APP_JS = r'''(async () => {
   bal = me.balance; draw();
   const amt = q('#wamt'), send = q('#wsend');
   const ready = me.gateway && me.rate > 0, min = me.minpay || 1;
-  q('#wmin').textContent = 'حداقل: ' + min.toLocaleString('fa-IR') + ' اعتبار' + (ready ? '' : ' | درگاه هنوز فعال نشده'); send.disabled = !ready;
-  const presets = [1, 5, 10, 30].map(k => {
-    const b = q('#wpre').appendChild(Object.assign(document.createElement('button'), {textContent: (min * k).toLocaleString('fa-IR')}));
-    b.onclick = () => { amt.value = min * k; show(); };
-    return [b, min * k];
+  q('#wmin').textContent = 'حداقل: ' + min.toLocaleString('fa-IR') + ' سکه' + (ready ? '' : ' | درگاه هنوز فعال نشده'); send.disabled = !ready;
+  const packs = [1000, 5000, 10000, 50000].filter(v => v >= min);
+  const presets = (packs.length ? packs : [min]).map(v => {
+    const b = q('#wpre').appendChild(Object.assign(document.createElement('button'), {textContent: v.toLocaleString('fa-IR')}));
+    b.onclick = () => { amt.value = v; show(); };
+    return [b, v];
   });
   const show = () => {
     q('#wprice').textContent = ready && +amt.value > 0 ? Math.round(me.rate * amt.value).toLocaleString('fa-IR') + ' تومان' : '—';
     for (const [b, v] of presets) b.classList.toggle('on', +amt.value === v);
   };
-  amt.value = min; amt.oninput = show; show();
+  amt.value = Math.max(min, 10000); amt.oninput = show; show();
   const history = async () => {
     const rows = await call('/api/history'), hist = q('#whist');
     if (rows.length) hist.textContent = '';
@@ -785,7 +786,7 @@ APP_JS = r'''(async () => {
     const list = q('#list'); list.textContent = '';
     for (const [title, budget, status] of rows) {
       const c = list.appendChild(Object.assign(document.createElement('div'), {className: 'card row'}));
-      c.appendChild(Object.assign(document.createElement('b'), {textContent: title + ' | ' + budget.toLocaleString('fa-IR') + ' اعتبار'}));
+      c.appendChild(Object.assign(document.createElement('b'), {textContent: title + ' | ' + budget.toLocaleString('fa-IR') + ' سکه'}));
       c.appendChild(Object.assign(document.createElement('span'), {className: 'chip ' + status, textContent: {ok: 'تأیید شد', no: 'رد شد', pending: 'در انتظار'}[status]}));
     }
   };
@@ -836,16 +837,16 @@ APP_JS = r'''(async () => {
     ads: ['📣 تبلیغ‌ها', () => {
       if (!d.ads.length) card().textContent = 'تبلیغ تازه‌ای نیست.';
       for (const [id, info, budget] of d.ads) {
-        const c = card(`#${id} | ${budget} اعتبار`);
+        const c = card(`#${id} | ${budget} سکه`);
         el('div', c, {className: 'ad', textContent: info});
         button(c, '✅ تأیید', () => call('/api/admin/ad', {id, ok: true}));
-        button(c, '❌ رد و برگشت اعتبار', async () => { if (!await sure('تبلیغ رد بشه؟')) throw new Error('لغو شد.'); await call('/api/admin/ad', {id, ok: false}); });
+        button(c, '❌ رد و برگشت سکه', async () => { if (!await sure('تبلیغ رد بشه؟')) throw new Error('لغو شد.'); await call('/api/admin/ad', {id, ok: false}); });
       }
     }],
     req: ['🧾 درخواست‌ها', () => {
       if (!d.requests.length) card().textContent = 'درخواست تازه‌ای نیست.';
       for (const [id, user, amount, toman] of d.requests) {
-        const c = card(`#${id} | ${amount} اعتبار`);
+        const c = card(`#${id} | ${amount} سکه`);
         el('small', c, {textContent: `کاربر ${user} | ${(toman || 0).toLocaleString('fa-IR')} تومان`});
         button(c, '🖼 ارسال رسید به چت ربات', () => call('/api/admin/receipt?id=' + id, {}));
         const row = el('div', c, {className: 'two'});
@@ -855,12 +856,15 @@ APP_JS = r'''(async () => {
     }],
     pay: ['💳 پرداخت', () => {
       settings('درگاه زیبال', [['merchant', 'مرچنت کد (برای تست: zibal)']]);
-      const rate = +d.settings.rate || 0, c = card('قیمت هر اعتبار');
-      el('div', c, {className: 'amt', textContent: rate.toLocaleString('fa-IR') + ' تومان'});
+      const rate = +d.settings.rate || 0, c = card('قیمت هر ۱۰۰۰ سکه');
+      el('div', c, {className: 'amt', textContent: Math.round(rate * 1000).toLocaleString('fa-IR') + ' تومان'});
       const g = el('div', c, {className: 'g'});
       for (const [text, k] of [['−۵٪', .95], ['−۱٪', .99], ['+۱٪', 1.01], ['+۵٪', 1.05]])
-        el('button', g, {textContent: text, disabled: !rate, onclick: () => act(() => call('/api/admin/set', {key: 'rate', value: String(+(rate * k).toFixed(2))}))});
-      settings('قیمت دقیق و حداقل شارژ', [['rate', 'قیمت هر اعتبار (تومان)'], ['minpay', 'حداقل شارژ (اعتبار)']]);
+        el('button', g, {textContent: text, disabled: !rate, onclick: () => act(() => call('/api/admin/set', {key: 'rate', value: String(+(rate * k).toFixed(4))}))});
+      const exact = card('قیمت دقیق'), price = field(exact, 'قیمت ۱۰۰۰ سکه (تومان)', rate ? Math.round(rate * 1000) : '');
+      price.type = 'number';
+      button(exact, 'ذخیره قیمت', () => call('/api/admin/set', {key: 'rate', value: price.value ? String(price.value / 1000) : ''}));
+      settings('حداقل شارژ', [['minpay', 'حداقل شارژ (سکه)']]);
     }],
     sup: ['💬 پشتیبانی', () => {
       settings('پشتیبانی ربات و مینی‌اپ', [['support', 'آیدی (بدون @)']]);
