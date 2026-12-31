@@ -82,45 +82,49 @@ db.commit()
 def admin_ids():
     return {ADMIN, *(x[0] for x in db.execute("select id from admins"))}
 
+async def zibal(path, data):
+    try:
+        async with httpx.AsyncClient(timeout=20, transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0")) as c:
+            return (await c.post(f"https://gateway.zibal.ir/v1/{path}", json=data)).json()
+    except (httpx.HTTPError, ValueError):
+        return {}
+
 @api.post("/api/pay")
-async def pay(amount: float, request: Request, u=Depends(user)):
-    rate = num("rate")
-    if not get_token("card") or rate <= 0:
-        raise HTTPException(400, "پرداخت هنوز فعال نشده")
+async def pay(amount: float, u=Depends(user)):
+    rate, merchant = num("rate"), get_token("merchant")
+    if not merchant or rate <= 0:
+        raise HTTPException(400, "درگاه هنوز فعال نشده")
     if not (math.isfinite(amount) and 0 < amount <= 1_000_000) or amount < num("minpay"):
         raise HTTPException(400, f"حداقل شارژ {num('minpay'):g} اعتباره")
-    img = b""
-    async for chunk in request.stream():
-        img += chunk
-        if len(img) > 8_000_000:
-            raise HTTPException(400, "حجم عکس باید کمتر از ۸ مگابایت باشه")
-    if not img.startswith((b"\xff\xd8\xff", b"\x89PNG")):
-        raise HTTPException(400, "رسید باید عکس JPG یا PNG باشه")
-    digest = hashlib.sha256(img).hexdigest()
-    if db.execute("select 1 from requests where hash=? and status!='no'", (digest,)).fetchone():
-        raise HTTPException(400, "این رسید قبلاً ثبت شده")
-    if db.execute("select count(*) from requests where user_id=? and status='pending'", (u["id"],)).fetchone()[0] >= 3:
-        raise HTTPException(400, "۳ درخواست در انتظار داری؛ صبر کن بررسی بشن")
     me(u)
-    rid = db.execute("insert into requests(user_id,amount,method,ref,at,toman,hash) values(?,?,'card','',?,?,?)",
-                     (u["id"], amount, int(time.time()), round(amount * rate), digest)).lastrowid
+    toman = round(amount * rate)
+    r = await zibal("request", {"merchant": merchant, "amount": toman * 10, "callbackUrl": f"{URL}/pay/callback"})
+    if r.get("result") != 100:
+        raise HTTPException(502, "اتصال به درگاه ناموفق بود؛ دوباره امتحان کن")
+    db.execute("insert into requests(user_id,amount,method,ref,at,toman,status) values(?,?,'zibal',?,?,?,'wait')",
+               (u["id"], amount, str(r["trackId"]), int(time.time()), toman))
     db.commit()
-    photo = BufferedInputFile(img, "receipt.jpg")
-    sent = False
-    for a in admin_ids():
-        try:
-            msg = await BOT.send_photo(a, photo, caption=request_text(rid), reply_markup=request_buttons(rid))
-            photo = msg.photo[-1].file_id
-            db.execute("update requests set file_id=? where id=?", (photo, rid))
-            db.commit()
-            sent = True
-        except Exception:
-            pass  # admin has not started the bot
-    if not sent:
-        db.execute("delete from requests where id=?", (rid,))
+    return {"url": f"https://gateway.zibal.ir/start/{r['trackId']}"}
+
+@api.get("/pay/callback")
+async def callback(trackId: str = ""):
+    def page(text):
+        return HTMLResponse(f"<meta charset=utf-8><meta name=viewport content='width=device-width'><body dir=rtl style='font:18px Tahoma;text-align:center;padding:40px'><p>{text}</p><p>به ربات برگرد.</p>")
+    row = db.execute("select id,user_id,amount,toman,status from requests where method='zibal' and ref=?", (trackId,)).fetchone()
+    if not row:
+        return page("تراکنش پیدا نشد.")
+    rid, uid, amount, toman, status = row
+    if status == "ok":
+        return page("✅ این پرداخت قبلاً ثبت شده.")
+    r = await zibal("verify", {"merchant": get_token("merchant"), "trackId": int(trackId)})
+    if r.get("result") != 100 or r.get("amount") != toman * 10:
+        return page("پرداخت تأیید نشد. اگه پول از حسابت کم شده، به پشتیبانی پیام بده.")
+    if db.execute("update requests set status='ok' where id=? and status='wait'", (rid,)).rowcount:
+        db.execute("update users set balance=balance+? where id=?", (amount, uid))
+        db.execute("insert into ledger values(?,?,?,?)", (int(time.time()), uid, uid, amount))
         db.commit()
-        raise HTTPException(502, "رسید ارسال نشد؛ دوباره امتحان کن یا به پشتیبانی پیام بده")
-    return {"ok": True}
+        await tell(rid, uid, amount, "✅ پرداخت شد")
+    return page("✅ پرداخت موفق بود و حسابت شارژ شد.")
 
 @api.get("/api/history")
 def history(u=Depends(user)):
@@ -166,7 +170,7 @@ def me(u=Depends(user)):
     balance = db.execute("select balance from users where id=?", (u["id"],)).fetchone()[0]
     return {"id": u["id"], "name": name, "balance": balance, "admin": is_admin(u["id"]), "super": u["id"] == ADMIN,
             "support": get_token("support"), "card": get_token("card"),
-            "holder": get_token("holder"),
+            "holder": get_token("holder"), "gateway": bool(get_token("merchant")),
             "minpay": num("minpay"), "rate": num("rate")}
 
 @api.get("/api/tokens")
@@ -201,7 +205,7 @@ async def save(t: Token, _=Depends(boss)):
         asyncio.get_running_loop().call_later(1, os._exit, 0)  # systemd restarts it
     return {"ok": True}
 
-KEYS = ("support", "card", "holder", "minpay", "rate", "welcome")
+KEYS = ("support", "card", "holder", "merchant", "minpay", "rate", "welcome")
 
 @api.get("/api/admin")
 def panel(_=Depends(admin)):
@@ -221,7 +225,7 @@ class Setting(BaseModel):
 
 @api.post("/api/admin/set")
 def set_value(s: Setting, a=Depends(admin)):
-    if s.key in ("card", "holder") and a["id"] != ADMIN:
+    if s.key in ("card", "holder", "merchant") and a["id"] != ADMIN:
         raise HTTPException(403, "فقط سوپر ادمین")
     value = s.value.strip()[:1000]
     if s.key not in KEYS:
@@ -425,7 +429,7 @@ def section(name, uid):
                 f"""🧾 درخواست در انتظار: {one("select count(*) from requests where status='pending'")}\n"""
                 f"📢 کانال‌ها: {one('select count(*) from channels')}\n━━━━━━━━━━━━━━\n"
                 f"{mark(get_token('support'))} پشتیبانی (ربات و مینی‌اپ)\n"
-                f"{mark(get_token('card') and num('rate') > 0)} پرداخت\n"
+                f"{mark(get_token('merchant') and num('rate') > 0)} پرداخت\n"
                 f"{mark(get_token('ads'))} توکن ادز")
         pay_btn = InlineKeyboardButton(text="💳 پرداخت", callback_data="m:money", style="primary")
         rows = [[pay_btn, btn("🧾 درخواست‌ها", "m:req")],
@@ -440,9 +444,9 @@ def section(name, uid):
         return f"💬 پشتیبانی ربات و مینی‌اپ\n\nآیدی فعلی: {get_token('support') or 'ثبت نشده'}", menu([btn("✏️ تغییر آیدی", "set:support")])
     if name == "money":
         show = lambda k: get_token(k) or "خالی"
-        return (f"💳 تنظیمات پرداخت\n\nکارت: {show('card')}\nصاحب کارت: {show('holder')}\n"
+        return (f"💳 درگاه زیبال\n\nمرچنت: {'ثبت شده' if get_token('merchant') else 'خالی'}\n"
                 f"حداقل شارژ: {num('minpay'):g}\nقیمت هر اعتبار (تومان): {num('rate'):g}",
-                menu([btn("شماره کارت", "set:card"), btn("صاحب کارت", "set:holder")],
+                menu([btn("مرچنت کد", "set:merchant")],
                      [btn("حداقل شارژ", "set:minpay"), btn("قیمت اعتبار", "set:rate")]))
     if name == "req":
         rows = [[btn(f"#{i} | {a:g} | {u}", f"req:{i}")] for i, u, a in db.execute(
@@ -460,7 +464,7 @@ def section(name, uid):
     ids = "\n".join(str(r[0]) for r in db.execute("select id from admins")) or "ادمین دیگه‌ای نیست."
     return "👮 ادمین‌ها\n" + ids, menu([btn("➕ افزودن", "set:addadmin"), btn("➖ حذف", "set:deladmin")])
 
-HINTS = {"chname": "اسم دکمه‌ی کانال رو بفرست.", "support": "آیدی پشتیبان رو بفرست. (برای پاک کردن: -)",
+HINTS = {"merchant": "مرچنت کد زیبال رو بفرست. برای تست: zibal  (پاک کردن: -)", "chname": "اسم دکمه‌ی کانال رو بفرست.", "support": "آیدی پشتیبان رو بفرست. (برای پاک کردن: -)",
          "card": "شماره کارت رو بفرست. (پاک کردن: -)", "holder": "اسم صاحب کارت رو بفرست. (پاک کردن: -)",
          "wallet": "آدرس کیف پول و اسم شبکه رو بفرست. (پاک کردن: -)",
          "minpay": "حداقل شارژ (عدد) رو بفرست.", "rate": "قیمت هر اعتبار به تومان (عدد) رو بفرست.", "welcome": "متن خوش‌آمد رو بفرست. (متن پیش‌فرض: -)",
@@ -474,7 +478,7 @@ async def on_button(c: CallbackQuery):
         return await c.answer("پشتیبانی هنوز تنظیم نشده.", show_alert=True)
     if not is_admin(uid) or c.message.chat.type != "private":
         return await c.answer("دسترسی نداری", show_alert=True)
-    if uid != ADMIN and data in ("m:team", "set:addadmin", "set:deladmin", "set:card", "set:holder"):
+    if uid != ADMIN and data in ("m:team", "set:addadmin", "set:deladmin", "set:card", "set:holder", "set:merchant"):
         return await c.answer("فقط سوپر ادمین", show_alert=True)
     if data.startswith("ad:"):
         _, verdict, aid = data.split(":")
@@ -526,7 +530,7 @@ async def on_value(m: Message):
             db.execute("insert into channels(title,username) values(?,?)", (extra, clean_username(text)))
             db.commit()
             back = "ch"
-        elif key in ("support", "card", "welcome", "holder", "minpay", "rate"):
+        elif key in ("support", "card", "welcome", "holder", "merchant", "minpay", "rate"):
             value = "" if text == "-" else text[:1000]
             if key in ("minpay", "rate") and value not in ("", "-"):
                 value = f"{abs(float(value)):.12g}"
@@ -612,6 +616,8 @@ nav button i{display:block;font-style:normal;font-size:20px}nav button.on i{tran
 #goal button{padding:10px 2px;font-size:12px}#goal button::before{content:attr(data-i);display:block;font-size:26px}
 #ava{appearance:none;width:46px;height:26px;border-radius:20px;background:var(--line);position:relative}#ava::after{content:'';position:absolute;top:3px;right:3px;width:20px;height:20px;border-radius:50%;background:#fff}#ava:checked{background:var(--main)}#ava:checked::after{right:23px}
 .ad{white-space:pre-wrap;overflow-wrap:anywhere}
+.link{border:0;background:none;color:var(--main);padding:0}.stepper{border:1px solid var(--line);border-radius:20px;padding:10px;background:var(--soft);margin-bottom:8px}.stepper button{width:52px;height:52px;font-size:22px}
+.method{border:2px solid var(--main);border-radius:18px;padding:14px;background:var(--soft)}.method b{margin-inline-start:auto}
 </style></head><body>
 <main>
 <header><button id="bal" data-go="wallet"></button><button id="theme">تم روشن / تاریک</button></header>
@@ -632,17 +638,17 @@ nav button i{display:block;font-style:normal;font-size:20px}nav button.on i{tran
 <div class="card"><h2>دسته‌بندی‌های هدف</h2><select class="f cat"></select></div>
 <div class="card"><h2>دسته‌بندی‌های مستثنا</h2><select class="f cat"></select></div>
 <div class="card"><h2>کانال‌های مستثنا</h2><textarea class="f" rows="3" placeholder="یوزرنیم، هر خط یکی (اختیاری)"></textarea></div>
-<div class="card"><h2>بودجه<button data-h="مبلغی که برای این تبلیغ کنار می‌ذاری.">؟</button></h2><input class="f" id="b" type="number" min="1" inputmode="decimal" placeholder="بودجه (اعتبار)"><div class="g" id="pct"><button data-p=".25">٪۲۵</button><button data-p=".5">٪۵۰</button><button data-p=".75">٪۷۵</button><button data-p="1">٪۱۰۰</button></div><input class="f" type="number" min="0" placeholder="محدودیت روزانه (اختیاری)"></div>
-<div class="card"><h2>هزینه هر ۱۰۰۰ بازدید<button data-h="CPM بالاتر، شانس نمایش بیشتر.">؟</button></h2><div class="row"><button id="minus">−</button><b id="cv"></b><button id="plus">+</button></div><small id="views"></small></div>
-<div class="card"><label class="opt"><input type="checkbox" id="ok">قوانین تبلیغات تلگرام رو خوندم و قبول دارم</label><button class="cta" id="send">ایجاد تبلیغ</button></div>
+<div class="card"><h2>بودجه و تعداد بازدید<button data-h="مبلغی که برای این تبلیغ کنار می‌ذاری.">؟</button></h2><button class="link" id="dl">تنظیم محدودیت روزانه</button><input class="f" type="number" min="0" id="daily" placeholder="محدودیت روزانه (اختیاری)" hidden><input class="f" id="b" type="number" min="1" inputmode="decimal" placeholder="🪙 بودجه‌ی این تبلیغ"><div class="g" id="pct"><button data-p=".25">٪۲۵</button><button data-p=".5">٪۵۰</button><button data-p=".75">٪۷۵</button><button data-p="1">٪۱۰۰</button></div><small id="views"></small>
+<h2 style="margin-top:22px">هزینه‌ی هر ۱۰۰۰ بازدید (CPM)<button data-h="CPM بالاتر، شانس نمایش بیشتر.">؟</button></h2><div class="row stepper"><button id="minus">−</button><b id="cv"></b><button id="plus">+</button></div><small>CPM بالاتر شانس نمایش تبلیغت رو بیشتر می‌کنه.</small></div>
+<div class="card"><label class="opt"><input type="checkbox" id="ok"><span><a href="https://ads.telegram.org/tos" target="_blank" rel="noopener">قوانین تبلیغات تلگرام</a> رو خوندم و قبول دارم</span></label><button class="cta" id="send">ایجاد تبلیغ</button></div>
 </section>
 
 <section id="ads" hidden><div class="row" style="margin-top:14px"><span class="tag">📣 تبلیغات</span><span class="tag" style="color:#0f9f6e">● آماده برای شروع</span></div><div id="list"><div class="card empty"><div class="hero">📢</div><h2>هنوز تبلیغی ثبت نکردی</h2><p class="mute">اولین کمپینت رو بساز و پیامت رو به کاربرای تلگرام نشون بده.</p><div class="three"><span>🎯<br>هدفمندی دقیق</span><span>✅<br>بررسی تلگرام</span><span>📊<br>پیگیری وضعیت</span></div><button class="cta" data-go="new">🚀 ایجاد تبلیغ</button><button class="soft" data-go="me" data-s="calc">✨ بودجه‌ت چند بازدید می‌ده؟</button><button class="soft" data-go="me" data-s="tpl">📚 قالب‌های تبلیغ</button></div></div></section>
-<section id="guide" hidden><h2 style="margin-top:18px">📖 راهنما</h2><div class="card"><details class="line"><summary><i style="--c:#0ea5e9">＋</i>راهنمای ثبت تبلیغ</summary><p>هدف رو انتخاب کن، عنوان و متن و لینک رو بنویس، بودجه و CPM رو تعیین کن، قوانین رو تأیید کن و ثبت کن.</p></details><details class="line"><summary><i style="--c:#10b981">▣</i>راهنمای شارژ حساب</summary><p>از پروفایل «شارژ حساب» رو بزن. مبلغ رو کارت به کارت کن، عکس رسید رو بفرست و منتظر تأیید بمون.</p></details><details class="line"><summary><i style="--c:#7c6cff">⋲</i>راهنمای دعوت دیگران</summary><p>لینک دعوتت توی پروفایله. لینک فعلی نمونه‌ست و پاداشش بعد از وصل شدن ربات فعال می‌شه.</p></details><details class="line"><summary><i style="--c:#f59e0b">⛨</i>راهنمای خطاها</summary><p>«موجودی کافی نیست»: حساب رو شارژ کن یا بودجه رو کم کن. «لینک ناقص»: آدرس باید با https://t.me/ شروع بشه.</p></details></div></section>
+<section id="guide" hidden><h2 style="margin-top:18px">📖 راهنما</h2><div class="card"><details class="line"><summary><i style="--c:#0ea5e9">＋</i>راهنمای ثبت تبلیغ</summary><p>هدف رو انتخاب کن، عنوان و متن و لینک رو بنویس، بودجه و CPM رو تعیین کن، قوانین رو تأیید کن و ثبت کن.</p></details><details class="line"><summary><i style="--c:#10b981">▣</i>راهنمای شارژ حساب</summary><p>از پروفایل «شارژ حساب» رو بزن. تعداد اعتبار رو انتخاب کن و از درگاه پرداخت کن. بعد از پرداخت موفق، حسابت خودکار شارژ می‌شه.</p></details><details class="line"><summary><i style="--c:#7c6cff">⋲</i>راهنمای دعوت دیگران</summary><p>لینک دعوتت توی پروفایله. لینک فعلی نمونه‌ست و پاداشش بعد از وصل شدن ربات فعال می‌شه.</p></details><details class="line"><summary><i style="--c:#f59e0b">⛨</i>راهنمای خطاها</summary><p>«موجودی کافی نیست»: حساب رو شارژ کن یا بودجه رو کم کن. «لینک ناقص»: آدرس باید با https://t.me/ شروع بشه.</p></details></div></section>
 <section id="me" hidden>
 <div class="pass"><div class="who"><div class="ava">ت</div><div><h2 id="uname">کاربر تل‌ادز</h2><span class="tag">ID: 123456789</span></div></div>
 <div class="row" style="margin-top:18px"><div><small>موجودی تبلیغاتی</small><span class="big" id="pbal"></span></div><button data-go="wallet">＋ شارژ</button></div></div>
-<div class="acts"><button data-go="wallet"><i>💳</i>شارژ</button><button data-s="send"><i>🔁</i>انتقال</button><button data-s="tpl"><i>🧩</i>قالب‌ها</button><button data-s="invite"><i>🎁</i>دعوت</button></div>
+<div class="two"><button class="tile" data-go="wallet"><i style="--c:#0ea5e9">＋</i><b>شارژ حساب</b><small>خرید اعتبار</small></button><button class="tile" data-s="send"><i style="--c:#7c6cff">⇄</i><b>انتقال اعتبار</b><small>به کاربران دیگه</small></button><button class="tile" data-s="tpl"><i style="--c:#f59e0b">❖</i><b>قالب‌های تبلیغ</b><small>متن‌های آماده</small></button><button class="tile" data-s="invite"><i style="--c:#10b981">⋲</i><b>دعوت دوستان</b><small>اعتبار هدیه بگیر</small></button></div>
 <div class="card" id="sheet" hidden>
 <div data-p2="send"><h2>انتقال اعتبار</h2><input class="f" id="to" inputmode="numeric" placeholder="آیدی عددی گیرنده"><input class="f" id="amt" type="number" placeholder="مقدار"><button class="cta" id="give">انتقال</button></div>
 <div data-p2="tpl"><h2>قالب‌ها</h2><button class="f tpl">تخفیف ویژه‌ی این هفته رو از دست نده!</button><button class="f tpl">هر روز یه نکته‌ی کاربردی، همین‌جا.</button></div>
@@ -656,13 +662,13 @@ nav button i{display:block;font-style:normal;font-size:20px}nav button.on i{tran
 <section id="wallet" hidden>
 <div class="pass"><small>کیف پول تل‌ادز</small><span class="big" id="wbal">۰ اعتبار</span></div>
 <div class="card step"><h2 data-n="۱">چقدر شارژ کنم؟</h2><input class="f amt" id="wamt" type="number" inputmode="numeric"><small id="wmin"></small><div class="g" id="wpre"></div></div>
-<div class="card step"><h2 data-n="۲">کارت به کارت کن</h2><small>مبلغ واریز</small><div class="amt" id="wprice"></div><div class="msg"><b dir="ltr" id="wcard"></b><small id="wholder"></small><button id="wcopy">کپی شماره کارت</button></div></div>
-<div class="card step"><h2 data-n="۳">عکس رسید رو بفرست</h2><label class="up"><span id="wlabel">📎 انتخاب عکس رسید</span><input type="file" id="wfile" accept="image/jpeg,image/png" hidden></label><button class="cta" id="wsend">ارسال رسید</button></div>
+<div class="card step"><h2 data-n="۲">روش پرداخت</h2><label class="opt method"><input type="radio" checked><span>پرداخت ریالی<small>درگاه زیبال</small></span><b id="wprice"></b></label></div>
+<button class="cta" id="wsend">ادامه و پرداخت</button>
 <div class="card"><h2>شارژهای اخیر</h2><div id="whist"><small>هنوز شارژی نداری.</small></div></div>
 </section>
 <p class="card" id="note" role="status" hidden></p>
 </main>
-<nav><button data-go="me"><i>👤</i>پروفایل</button><button data-go="guide"><i>📖</i>راهنما</button><button data-go="new" class="on"><i>🚀</i>ثبت تبلیغ</button><button data-go="ads"><i>📣</i>تبلیغات من</button></nav>
+<nav><button data-go="me">پروفایل</button><button data-go="guide">راهنما</button><button data-go="new" class="on">ثبت تبلیغ</button><button data-go="ads">تبلیغات من</button></nav>
 <script>
 const $=i=>document.getElementById(i),all=s=>document.querySelectorAll(s),fa=n=>n.toLocaleString('fa-IR');
 let bal=0,cpm=2,timer,count=0;
@@ -691,6 +697,7 @@ document.onclick=e=>{
  if(g==='goal'){goal=b.textContent;pick(g,b)}
  if(g==='freq')pick(g,b);
  if(b.dataset.p){$('b').value=bal*b.dataset.p||'';pick('pct',b)}
+ if(b.id==='dl')$('daily').hidden=!$('daily').hidden;
  if(b.id==='plus')cpm+=.5;
  if(b.id==='minus')cpm=Math.max(1,cpm-.5);
  if(b.id==='top')bal+=20;
@@ -727,10 +734,9 @@ APP_JS = r'''(async () => {
   q('#newname').value = me.name;
   q('.who .tag').textContent = 'ID: ' + me.id;
   bal = me.balance; draw();
-  const [amt, file, send] = ['#wamt', '#wfile', '#wsend'].map(q);
-  const ready = me.card && me.rate > 0, min = me.minpay || 1;
-  q('#wcard').textContent = me.card || 'پرداخت هنوز فعال نشده'; q('#wholder').textContent = me.holder;
-  q('#wmin').textContent = 'حداقل: ' + min.toLocaleString('fa-IR') + ' اعتبار'; send.disabled = !ready;
+  const amt = q('#wamt'), send = q('#wsend');
+  const ready = me.gateway && me.rate > 0, min = me.minpay || 1;
+  q('#wmin').textContent = 'حداقل: ' + min.toLocaleString('fa-IR') + ' اعتبار' + (ready ? '' : ' | درگاه هنوز فعال نشده'); send.disabled = !ready;
   const presets = [1, 5, 10, 30].map(k => {
     const b = q('#wpre').appendChild(Object.assign(document.createElement('button'), {textContent: (min * k).toLocaleString('fa-IR')}));
     b.onclick = () => { amt.value = min * k; show(); };
@@ -741,30 +747,29 @@ APP_JS = r'''(async () => {
     for (const [b, v] of presets) b.classList.toggle('on', +amt.value === v);
   };
   amt.value = min; amt.oninput = show; show();
-  q('#wcopy').onclick = () => navigator.clipboard.writeText(me.card).then(() => say('کپی شد.'), () => say('کپی نشد؛ دستی کپی کن.'));
-  file.onchange = () => q('#wlabel').textContent = file.files[0] ? '✅ ' + file.files[0].name : '📎 انتخاب عکس رسید';
   const history = async () => {
     const rows = await call('/api/history'), hist = q('#whist');
     if (rows.length) hist.textContent = '';
     for (const [amount, toman, status, at] of rows) {
       const row = hist.appendChild(Object.assign(document.createElement('div'), {className: 'hist'}));
       for (const [text, cls] of [[(toman || 0).toLocaleString('fa-IR') + ' تومان', ''], [new Date(at * 1000).toLocaleDateString('fa-IR'), 'mute'],
-          [{ok: 'تأیید شد', no: 'رد شد', pending: 'در انتظار'}[status], 'chip ' + status]])
+          [{ok: 'تأیید شد', no: 'رد شد', pending: 'در انتظار', wait: 'پرداخت نشده'}[status], 'chip ' + status]])
         row.appendChild(Object.assign(document.createElement('span'), {textContent: text, className: cls}));
     }
   };
   send.onclick = async () => {
-    const f = file.files[0];
-    if (!f) return say('اول عکس رسید رو انتخاب کن.');
     send.disabled = true;
     try {
-      const r = await fetch('/api/pay?amount=' + encodeURIComponent(+amt.value), {method: 'POST', body: f, headers: {'X-Init-Data': tg.initData}});
+      const r = await fetch('/api/pay?amount=' + encodeURIComponent(+amt.value), {method: 'POST', headers: {'X-Init-Data': tg.initData}});
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : 'ارسال نشد؛ مقدار و حجم عکس رو چک کن.');
-      file.value = ''; file.onchange(); say('رسید ارسال شد؛ منتظر تأیید باش.'); await history();
+      if (!r.ok) throw new Error(typeof j.detail === 'string' ? j.detail : 'مقدار رو درست وارد کن.');
+      tg.openLink(j.url);
     } catch (e) { say(e.message); }
     send.disabled = false;
   };
+  const refresh = async () => { bal = (await call('/api/me')).balance; draw(); await history(); };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh().catch(() => {}); });
+  all('[data-go=wallet]').forEach(b => b.addEventListener('click', () => refresh().catch(() => {})));
   history().catch(() => {});
   const loadAds = async () => {
     const [rows, m] = await Promise.all([call('/api/ads'), call('/api/me')]);
@@ -842,7 +847,7 @@ APP_JS = r'''(async () => {
       }
     }],
     pay: ['💳 پرداخت', () => {
-      settings('کارت به کارت', [['card', 'شماره کارت'], ['holder', 'صاحب کارت']]);
+      settings('درگاه زیبال', [['merchant', 'مرچنت کد (برای تست: zibal)']]);
       const rate = +d.settings.rate || 0, c = card('قیمت هر اعتبار');
       el('div', c, {className: 'amt', textContent: rate.toLocaleString('fa-IR') + ' تومان'});
       const g = el('div', c, {className: 'g'});
