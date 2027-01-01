@@ -94,8 +94,8 @@ async def pay(amount: float, u=Depends(user)):
     rate, merchant = num("rate"), get_token("merchant")
     if not merchant or rate <= 0:
         raise HTTPException(400, "درگاه هنوز فعال نشده")
-    if not (math.isfinite(amount) and 0 < amount <= 1_000_000) or amount < max(num("minpay"), 10000):
-        raise HTTPException(400, f"حداقل شارژ {max(num('minpay'), 10000):.12g} سکهه")
+    if not (math.isfinite(amount) and 0 < amount <= 1_000_000) or amount < max(num("minpay"), 1000):
+        raise HTTPException(400, f"حداقل شارژ {max(num('minpay'), 1000):.12g} سکهه")
     me(u)
     toman = round(amount * rate)
     r = await zibal("request", {"merchant": merchant, "amount": toman * 10, "callbackUrl": f"{URL}/pay/callback"})
@@ -171,7 +171,7 @@ def me(u=Depends(user)):
     return {"id": u["id"], "name": name, "balance": balance, "admin": is_admin(u["id"]), "super": u["id"] == ADMIN,
             "support": get_token("support"), "card": get_token("card"),
             "holder": get_token("holder"), "gateway": bool(get_token("merchant")),
-            "minpay": max(num("minpay"), 10000), "rate": num("rate")}
+            "minpay": max(num("minpay"), 1000), "rate": num("rate")}
 
 @api.get("/api/tokens")
 def tokens(_=Depends(boss)):
